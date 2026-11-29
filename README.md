@@ -73,6 +73,14 @@ Story Type: NEW STORY / SIGNIFICANT UPDATE
 Link: [url]
 ```
 
+## 🏎️ Formula 1 News Module (`scripts/fetch_f1_news.py`)
+
+A dedicated Formula 1 news module runs in parallel under the **same GitHub Actions workflow and dispatch link** (`half-hourly-news.yml`) with its own isolated 72-hour rolling memory (`seen_f1_articles.json`) and delivers alerts directly to `f1-race-alerts-7q4m9x2k8v6p` (overridable via `F1_NTFY_TOPIC`).
+
+- **Sources**: Autosport F1, Motorsport.com F1, The Race F1, BBC Sport F1, RaceFans, and Google News F1.
+- **Tracked Topics**: Driver movements & lineups, contract extensions & multi-year deals, team principal & senior technical leadership changes, engine/power-unit & technical regulations, FIA decisions/stewards' verdicts/protests/disqualifications, and driver/team penalties.
+- **Deduplication**: Full 7-step canonical deduplication (URL canonicalization, F1 phrase & synonym normalization, asymmetric headline/body containment, Event Fingerprints, 128-D embeddings, 72-hour rolling memory, ntfy topic history backfill, and `SIGNIFICANT UPDATE` detection when an investigation evolves into an official verdict/penalty).
+
 ## 🚀 Quick start (local)
 
 ```bash
@@ -80,4 +88,5 @@ git clone https://github.com/<your-username>/<repo-name>.git
 cd <repo-name>
 pip install -r requirements.txt
 NTFY_TOPIC=your_random_topic_name python scripts/fetch_news.py
+F1_NTFY_TOPIC=f1-race-alerts-7q4m9x2k8v6p python scripts/fetch_f1_news.py
 ```
