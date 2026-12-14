@@ -81,6 +81,10 @@ A dedicated Formula 1 news module runs in parallel under the **same GitHub Actio
 - **Tracked Topics**: Driver movements & lineups, contract extensions & multi-year deals, team principal & senior technical leadership changes, engine/power-unit & technical regulations, FIA decisions/stewards' verdicts/protests/disqualifications, and driver/team penalties.
 - **Deduplication**: Full 7-step canonical deduplication (URL canonicalization, F1 phrase & synonym normalization, asymmetric headline/body containment, Event Fingerprints, 128-D embeddings, 72-hour rolling memory, ntfy topic history backfill, and `SIGNIFICANT UPDATE` detection when an investigation evolves into an official verdict/penalty).
 
+## 📡 Telegram Channel Forwarder (`scripts/fetch_telegram_war_noir.py`)
+
+Reads public posts from `https://t.me/s/war_noir` (`@war_noir`) under the same half-hourly workflow (`half-hourly-news.yml`), maintains its own 72-hour rolling deduplication cache (`seen_telegram_war_noir.json`) synced with ntfy topic history, and forwards new posts to `TELEGRAM_NTFY_TOPIC` (or falls back to `NTFY_TOPIC`).
+
 ## 🚀 Quick start (local)
 
 ```bash
@@ -89,4 +93,5 @@ cd <repo-name>
 pip install -r requirements.txt
 NTFY_TOPIC=your_random_topic_name python scripts/fetch_news.py
 F1_NTFY_TOPIC=f1-race-alerts-7q4m9x2k8v6p python scripts/fetch_f1_news.py
+TELEGRAM_NTFY_TOPIC=your_random_topic_name python scripts/fetch_telegram_war_noir.py
 ```

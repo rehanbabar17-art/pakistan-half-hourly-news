@@ -3,5 +3,6 @@ __pycache__/
 *.seen_articles.json
 seen_articles.json
 seen_f1_articles.json
+seen_telegram_war_noir.json
 /tmp
 .env
