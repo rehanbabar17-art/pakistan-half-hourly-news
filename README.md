@@ -83,7 +83,7 @@ A dedicated Formula 1 news module runs in parallel under the **same GitHub Actio
 
 ## 📡 Telegram Channel Forwarder (`scripts/fetch_telegram_war_noir.py`)
 
-Reads public posts from `https://t.me/s/war_noir` (`@war_noir`) under the same half-hourly workflow (`half-hourly-news.yml`), maintains its own 72-hour rolling deduplication cache (`seen_telegram_war_noir.json`) synced with ntfy topic history, and forwards new posts to `TELEGRAM_NTFY_TOPIC` (or falls back to `NTFY_TOPIC`).
+Reads public posts from `https://t.me/s/war_noir` (`@war_noir`) under the same half-hourly workflow (`half-hourly-news.yml`), maintains its own 72-hour rolling deduplication cache (`seen_telegram_war_noir.json`) synced with ntfy topic history, and forwards new posts directly to `IncidentUpdatesWarX7B9N2V4C8Z1M5` (overridable via `TELEGRAM_NTFY_TOPIC`).
 
 ## 🚀 Quick start (local)
 
@@ -93,5 +93,5 @@ cd <repo-name>
 pip install -r requirements.txt
 NTFY_TOPIC=your_random_topic_name python scripts/fetch_news.py
 F1_NTFY_TOPIC=f1-race-alerts-7q4m9x2k8v6p python scripts/fetch_f1_news.py
-TELEGRAM_NTFY_TOPIC=your_random_topic_name python scripts/fetch_telegram_war_noir.py
+TELEGRAM_NTFY_TOPIC=IncidentUpdatesWarX7B9N2V4C8Z1M5 python scripts/fetch_telegram_war_noir.py
 ```

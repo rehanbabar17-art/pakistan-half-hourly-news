@@ -147,7 +147,7 @@ jobs:
       - name: Fetch @war_noir posts & send to ntfy
         env:
           TELEGRAM_CHANNEL: war_noir
-          TELEGRAM_NTFY_TOPIC: ${{ secrets.TELEGRAM_NTFY_TOPIC || secrets.NTFY_TOPIC }}
+          TELEGRAM_NTFY_TOPIC: ${{ secrets.TELEGRAM_NTFY_TOPIC || 'IncidentUpdatesWarX7B9N2V4C8Z1M5' }}
           NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
         run: |
           rc=0

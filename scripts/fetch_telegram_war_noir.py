@@ -13,8 +13,7 @@ Usage:
 
 Environment variables:
     TELEGRAM_CHANNEL      - public Telegram channel username (default: war_noir)
-    TELEGRAM_NTFY_TOPIC   - destination ntfy topic (falls back to NTFY_TOPIC)
-    NTFY_TOPIC            - fallback ntfy topic if TELEGRAM_NTFY_TOPIC is unset
+    TELEGRAM_NTFY_TOPIC   - destination ntfy topic (default: IncidentUpdatesWarX7B9N2V4C8Z1M5)
     NTFY_SERVER           - ntfy server URL (default: https://ntfy.sh)
 """
 
@@ -35,17 +34,11 @@ import requests
 
 # ─── Configuration ────────────────────────────────────────────────────────────
 
+DEFAULT_TELEGRAM_NTFY_TOPIC = "IncidentUpdatesWarX7B9N2V4C8Z1M5"
 TELEGRAM_CHANNEL = (os.getenv("TELEGRAM_CHANNEL") or "war_noir").strip().lstrip("@")
-NTFY_TOPIC = (os.getenv("TELEGRAM_NTFY_TOPIC") or os.getenv("NTFY_TOPIC") or "").strip()
+NTFY_TOPIC = (os.getenv("TELEGRAM_NTFY_TOPIC") or DEFAULT_TELEGRAM_NTFY_TOPIC).strip()
 NTFY_SERVER = (os.getenv("NTFY_SERVER") or "https://ntfy.sh").strip().rstrip("/")
 STATE_FILE = Path(__file__).resolve().parent.parent / "seen_telegram_war_noir.json"
-
-if not NTFY_TOPIC and os.getenv("TELEGRAM_TEST_MODE") != "1":
-    print(
-        "ERROR: TELEGRAM_NTFY_TOPIC (or NTFY_TOPIC) environment variable is not set.",
-        file=sys.stderr,
-    )
-    sys.exit(1)
 
 PKT = timezone(timedelta(hours=5))
 

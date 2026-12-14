@@ -42,6 +42,11 @@ SAMPLE_HTML = """
 
 
 class TelegramWarNoirTests(unittest.TestCase):
+    def test_default_topic_matches_requested_ntfy_channel(self):
+        self.assertEqual(
+            tg.DEFAULT_TELEGRAM_NTFY_TOPIC, "IncidentUpdatesWarX7B9N2V4C8Z1M5"
+        )
+
     def test_parses_telegram_html_and_skips_captionless_media(self):
         posts = tg.parse_telegram_channel_html(SAMPLE_HTML, channel="war_noir")
         self.assertEqual(len(posts), 1)
