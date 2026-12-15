@@ -165,3 +165,51 @@ jobs:
           path: seen_telegram_war_noir.json
           key: seen-tg-warnoir-${{ github.run_number }}
         if: always()
+
+  fetch-acled-twitter:
+    name: ACLED Twitter Module
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Restore ACLED seen-state
+        uses: actions/cache/restore@v4
+        with:
+          path: seen_acled_articles.json
+          key: seen-acled-${{ github.run_number }}
+          restore-keys: seen-acled-
+        continue-on-error: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Test ACLED parser & dedup
+        run: python -m unittest tests/test_acled.py -v
+
+      - name: Fetch @ACLEDINFO posts & send to ntfy
+        env:
+          ACLED_NTFY_TOPIC: ${{ secrets.ACLED_NTFY_TOPIC || 'IncidentUpdatesWarX7B9N2V4C8Z1M5' }}
+          NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
+        run: |
+          rc=0
+          timeout --kill-after=5 120 python scripts/fetch_acled_twitter.py || rc=$?
+          echo "ACLED fetch script exit code: $rc"
+          if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+            echo "⚠ ACLED run exceeded 120s watchdog. Next run continues normally."
+            exit 0
+          fi
+          exit "$rc"
+
+      - name: Save ACLED seen-state
+        uses: actions/cache/save@v4
+        with:
+          path: seen_acled_articles.json
+          key: seen-acled-${{ github.run_number }}
+        if: always()
