@@ -2,6 +2,7 @@ from datetime import date, datetime, timezone
 import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 import unittest
 
@@ -376,6 +377,68 @@ class MufapNavWatcherTests(unittest.TestCase):
         self.assertAlmostEqual(rec["nav"], 105.5678)
         self.assertEqual(rec["validity_date"], date(2026, 12, 16))
         self.assertEqual(rec["ytd"], "10.66%")
+
+    def test_notification_starts_with_updated_out_of_total_summary(self):
+        rows = mufap.parse_mufap_html(SAMPLE_TAB1_HTML)
+        now_utc = datetime(2026, 12, 16, 14, 30, tzinfo=timezone.utc)
+        alerts = mufap.evaluate_fund_updates(rows, seen={}, now_utc=now_utc)
+        title, body = mufap.format_notification(
+            alerts[0], updated_count=2, total_tracked=5
+        )
+        self.assertTrue(
+            body.startswith("2/5 funds tracked updated (Dec 16, 2026 PKT)"),
+            f"Unexpected notification start: {body[:80]}",
+        )
+        self.assertIn("Alhamra Islamic Income Fund", body)
+
+    def test_add_update_and_delete_tracked_funds_with_dynamic_count(self):
+        original_funds = list(mufap.TARGET_FUNDS)
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                cfg_path = Path(tmpdir) / "tracked_funds.json"
+                # Seed with default 5 funds
+                mufap.save_tracked_funds(original_funds, funds_file=cfg_path)
+                self.assertEqual(len(mufap.load_tracked_funds(funds_file=cfg_path)), 5)
+
+                # Add a 6th fund
+                added = mufap.add_tracked_fund(
+                    "Alhamra Islamic Money Market Fund",
+                    user_label="Money Market Fund",
+                    funds_file=cfg_path,
+                )
+                self.assertEqual(added["behtari_slug"], "alhamra-islamic-money-market-fund")
+                self.assertEqual(len(mufap.TARGET_FUNDS), 6)
+
+                # Match newly added custom fund even if AMC is not MCB
+                custom_added = mufap.add_tracked_fund(
+                    "Meezan Rozana Amdani Fund",
+                    funds_file=cfg_path,
+                )
+                self.assertEqual(len(mufap.TARGET_FUNDS), 7)
+                self.assertIsNotNone(
+                    mufap.match_target_fund(
+                        "Meezan Rozana Amdani Fund",
+                        amc="Al Meezan Investment Management Limited",
+                    )
+                )
+
+                # Update fund name & label
+                updated = mufap.update_tracked_fund(
+                    added["key"],
+                    canonical_name="Alhamra Islamic Money Market Plan",
+                    user_label="ALHMM Plan",
+                    funds_file=cfg_path,
+                )
+                self.assertEqual(updated["canonical_name"], "Alhamra Islamic Money Market Plan")
+                self.assertEqual(updated["user_label"], "ALHMM Plan")
+
+                # Delete both added funds -> back to 5
+                mufap.delete_tracked_fund(updated["key"], funds_file=cfg_path)
+                mufap.delete_tracked_fund(custom_added["key"], funds_file=cfg_path)
+                reloaded = mufap.load_tracked_funds(funds_file=cfg_path)
+                self.assertEqual(len(reloaded), 5)
+        finally:
+            mufap.set_target_funds(original_funds)
 
 
 if __name__ == "__main__":

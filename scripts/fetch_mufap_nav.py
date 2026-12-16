@@ -25,6 +25,7 @@ Usage:
 
 from __future__ import annotations
 
+import argparse
 from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 import json
@@ -65,6 +66,11 @@ DEFAULT_MUFAP_NTFY_TOPIC = "isave-funds-mcb-38keg3pdqgddr37ijhtt7jyn"
 MUFAP_NTFY_TOPIC = (os.getenv("MUFAP_NTFY_TOPIC") or DEFAULT_MUFAP_NTFY_TOPIC).strip()
 NTFY_SERVER = (os.getenv("NTFY_SERVER") or "https://ntfy.sh").strip().rstrip("/")
 STATE_FILE = Path(__file__).resolve().parent.parent / "seen_mufap_nav.json"
+TRACKED_FUNDS_FILE = Path(
+    (os.getenv("MUFAP_TRACKED_FUNDS_FILE") or "").strip()
+    or str(Path(__file__).resolve().parent.parent / "tracked_funds.json")
+)
+TRACKED_FUNDS_URL = (os.getenv("MUFAP_TRACKED_FUNDS_URL") or "").strip()
 
 PKT = timezone(timedelta(hours=5))
 MIN_CHECK_HOUR_PKT = 18  # 6:00 PM PKT
@@ -81,13 +87,14 @@ BEHTARI_BASE_URL = (
 
 # ─── Target MCB / iSave Funds ─────────────────────────────────────────────────
 
-TARGET_FUNDS: list[dict[str, Any]] = [
+DEFAULT_TARGET_FUNDS: list[dict[str, Any]] = [
     {
         "key": "islamic_income",
         "user_label": "Islamic Income Fund",
         "canonical_name": "Alhamra Islamic Income Fund",
         "fund_id": "12737",
         "behtari_slug": "alhamra-islamic-income-fund",
+        "amc_filter": "mcb",
         "aliases": (
             "alhamra islamic income fund",
             "alhamra islamic income",
@@ -100,6 +107,7 @@ TARGET_FUNDS: list[dict[str, Any]] = [
         "canonical_name": "Alhamra Islamic Stock Fund",
         "fund_id": "12733",
         "behtari_slug": "alhamra-islamic-stock-fund",
+        "amc_filter": "mcb",
         "aliases": (
             "alhamra islamic stock fund",
             "alhamra islamic stock",
@@ -112,6 +120,7 @@ TARGET_FUNDS: list[dict[str, Any]] = [
         "canonical_name": "Alhamra Daily Dividend Fund",
         "fund_id": "12743",
         "behtari_slug": "alhamra-daily-dividend-fund",
+        "amc_filter": "mcb",
         "aliases": (
             "alhamra daily dividend fund",
             "alhamra daily dividend",
@@ -124,6 +133,7 @@ TARGET_FUNDS: list[dict[str, Any]] = [
         "canonical_name": "Alhamra Cash Management Optimizer",
         "fund_id": "",
         "behtari_slug": "alhamra-cash-management-optimizer",
+        "amc_filter": "mcb",
         "aliases": (
             "alhamra cash management optimizer",
             "alhamra cash management optimizer fund",
@@ -135,6 +145,7 @@ TARGET_FUNDS: list[dict[str, Any]] = [
         "canonical_name": "Alhamra Islamic Energy Fund",
         "fund_id": "15173",
         "behtari_slug": "alhamra-islamic-energy-fund",
+        "amc_filter": "mcb",
         "aliases": (
             "alhamra islamic energy fund",
             "alhamra islamic energy",
@@ -142,11 +153,6 @@ TARGET_FUNDS: list[dict[str, Any]] = [
         ),
     },
 ]
-
-_TARGET_BY_KEY = {item["key"]: item for item in TARGET_FUNDS}
-_TARGET_BY_FUND_ID = {
-    item["fund_id"]: item for item in TARGET_FUNDS if item.get("fund_id")
-}
 
 
 def _normalize_fund_name(name: str) -> str:
@@ -158,31 +164,271 @@ def _normalize_fund_name(name: str) -> str:
     return " ".join(clean.split())
 
 
+def _slugify_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", (text or "").strip().lower()).strip("_") or "custom_fund"
+
+
+def _slugify_behtari(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", (text or "").strip().lower()).strip("-")
+
+
+def _normalize_target_fund(raw: dict[str, Any]) -> dict[str, Any]:
+    canonical_name = str(raw.get("canonical_name") or raw.get("canonicalName") or "").strip()
+    user_label = str(raw.get("user_label") or raw.get("userLabel") or canonical_name).strip()
+    key = str(raw.get("key") or _slugify_key(canonical_name)).strip()
+    fund_id = str(raw.get("fund_id") or raw.get("fundId") or "").strip()
+    behtari_slug = str(
+        raw.get("behtari_slug") or raw.get("behtariSlug") or _slugify_behtari(canonical_name)
+    ).strip()
+    amc_filter = str(raw.get("amc_filter") or raw.get("amcFilter") or "").strip().lower()
+
+    raw_aliases = raw.get("aliases") or []
+    alias_list: list[str] = []
+    norm_canon = _normalize_fund_name(canonical_name)
+    if norm_canon:
+        alias_list.append(norm_canon)
+    for item in raw_aliases:
+        norm_a = _normalize_fund_name(str(item))
+        if norm_a and norm_a not in alias_list:
+            alias_list.append(norm_a)
+
+    return {
+        "key": key,
+        "user_label": user_label,
+        "canonical_name": canonical_name,
+        "fund_id": fund_id,
+        "behtari_slug": behtari_slug,
+        "amc_filter": amc_filter,
+        "aliases": tuple(alias_list),
+    }
+
+
+TARGET_FUNDS: list[dict[str, Any]] = [
+    _normalize_target_fund(item) for item in DEFAULT_TARGET_FUNDS
+]
+_TARGET_BY_KEY: dict[str, dict[str, Any]] = {}
+_TARGET_BY_FUND_ID: dict[str, dict[str, Any]] = {}
+
+
+def set_target_funds(funds: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Replace active module-level TARGET_FUNDS lookup tables cleanly."""
+    global TARGET_FUNDS, _TARGET_BY_KEY, _TARGET_BY_FUND_ID
+    normalized = [
+        _normalize_target_fund(item)
+        for item in funds
+        if isinstance(item, dict) and (item.get("canonical_name") or item.get("canonicalName"))
+    ]
+    TARGET_FUNDS = normalized
+    _TARGET_BY_KEY = {item["key"]: item for item in TARGET_FUNDS}
+    _TARGET_BY_FUND_ID = {
+        item["fund_id"]: item for item in TARGET_FUNDS if item.get("fund_id")
+    }
+    return TARGET_FUNDS
+
+
+def _load_tracked_funds_from_disk(funds_file: Path = TRACKED_FUNDS_FILE) -> list[dict[str, Any]]:
+    if funds_file.exists():
+        try:
+            data = json.loads(funds_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("funds"), list):
+                data = data["funds"]
+            if isinstance(data, list) and data:
+                return [_normalize_target_fund(item) for item in data if isinstance(item, dict)]
+        except Exception as exc:
+            print(f"  ⚠  Failed reading {funds_file}: {exc}", file=sys.stderr)
+    return [_normalize_target_fund(item) for item in DEFAULT_TARGET_FUNDS]
+
+
+def load_tracked_funds(
+    funds_file: Path = TRACKED_FUNDS_FILE,
+    remote_url: str = TRACKED_FUNDS_URL,
+) -> list[dict[str, Any]]:
+    """Load tracked funds from remote URL (if configured), tracked_funds.json, or defaults."""
+    if remote_url and os.getenv("MUFAP_TEST_MODE") != "1":
+        try:
+            status_code, body = _http_get_text(remote_url, timeout=(4, 8))
+            if status_code == 200:
+                payload = json.loads(body)
+                items = payload.get("funds") if isinstance(payload, dict) else payload
+                if isinstance(items, list) and items:
+                    return set_target_funds(items)
+        except Exception as exc:
+            print(f"  ⚠  Remote tracked funds fetch failed ({exc}); using local config.", file=sys.stderr)
+    return set_target_funds(_load_tracked_funds_from_disk(funds_file))
+
+
+def save_tracked_funds(
+    funds: list[dict[str, Any]],
+    funds_file: Path = TRACKED_FUNDS_FILE,
+) -> list[dict[str, Any]]:
+    """Persist tracked funds to JSON and refresh active TARGET_FUNDS."""
+    normalized = set_target_funds(funds)
+    serializable = [
+        {
+            "key": item["key"],
+            "user_label": item["user_label"],
+            "canonical_name": item["canonical_name"],
+            "fund_id": item["fund_id"],
+            "behtari_slug": item["behtari_slug"],
+            "amc_filter": item.get("amc_filter", ""),
+            "aliases": list(item["aliases"]),
+        }
+        for item in normalized
+    ]
+    funds_file.write_text(json.dumps(serializable, indent=2) + "\n", encoding="utf-8")
+    return normalized
+
+
+def _find_fund_index(funds: list[dict[str, Any]], identifier: str) -> int:
+    ident_raw = (identifier or "").strip().lower()
+    ident_norm = _normalize_fund_name(identifier)
+    for idx, fund in enumerate(funds):
+        if (
+            fund["key"].lower() == ident_raw
+            or fund["canonical_name"].lower() == ident_raw
+            or fund["user_label"].lower() == ident_raw
+            or (ident_norm and ident_norm in fund["aliases"])
+        ):
+            return idx
+    return -1
+
+
+def add_tracked_fund(
+    canonical_name: str,
+    *,
+    user_label: str = "",
+    fund_id: str = "",
+    behtari_slug: str = "",
+    amc_filter: str = "",
+    aliases: list[str] | tuple[str, ...] | None = None,
+    funds_file: Path = TRACKED_FUNDS_FILE,
+) -> dict[str, Any]:
+    clean_name = canonical_name.strip()
+    if not clean_name:
+        raise ValueError("Fund name cannot be empty.")
+
+    funds = _load_tracked_funds_from_disk(funds_file)
+    if _find_fund_index(funds, clean_name) >= 0:
+        raise ValueError(f"Fund '{clean_name}' is already tracked.")
+
+    base_key = _slugify_key(clean_name)
+    key = base_key
+    suffix = 2
+    existing_keys = {f["key"] for f in funds}
+    while key in existing_keys:
+        key = f"{base_key}_{suffix}"
+        suffix += 1
+
+    new_fund = _normalize_target_fund(
+        {
+            "key": key,
+            "user_label": (user_label or clean_name).strip(),
+            "canonical_name": clean_name,
+            "fund_id": fund_id.strip(),
+            "behtari_slug": behtari_slug.strip() or _slugify_behtari(clean_name),
+            "amc_filter": amc_filter.strip().lower(),
+            "aliases": list(aliases) if aliases else [_normalize_fund_name(clean_name)],
+        }
+    )
+    funds.append(new_fund)
+    save_tracked_funds(funds, funds_file=funds_file)
+    return new_fund
+
+
+def update_tracked_fund(
+    identifier: str,
+    *,
+    canonical_name: str | None = None,
+    user_label: str | None = None,
+    fund_id: str | None = None,
+    behtari_slug: str | None = None,
+    amc_filter: str | None = None,
+    aliases: list[str] | tuple[str, ...] | None = None,
+    funds_file: Path = TRACKED_FUNDS_FILE,
+) -> dict[str, Any]:
+    funds = _load_tracked_funds_from_disk(funds_file)
+    idx = _find_fund_index(funds, identifier)
+    if idx < 0:
+        raise KeyError(f"Tracked fund '{identifier}' not found.")
+
+    current = dict(funds[idx])
+    old_norm = _normalize_fund_name(current["canonical_name"])
+    if canonical_name is not None and canonical_name.strip():
+        new_canon = canonical_name.strip()
+        current["canonical_name"] = new_canon
+        if not behtari_slug and current.get("behtari_slug") == _slugify_behtari(
+            funds[idx]["canonical_name"]
+        ):
+            current["behtari_slug"] = _slugify_behtari(new_canon)
+        if aliases is None:
+            filtered_aliases = [a for a in current.get("aliases", ()) if a != old_norm]
+            current["aliases"] = [_normalize_fund_name(new_canon), *filtered_aliases]
+    if user_label is not None and user_label.strip():
+        current["user_label"] = user_label.strip()
+    if fund_id is not None:
+        current["fund_id"] = fund_id.strip()
+    if behtari_slug is not None and behtari_slug.strip():
+        current["behtari_slug"] = behtari_slug.strip()
+    if amc_filter is not None:
+        current["amc_filter"] = amc_filter.strip().lower()
+    if aliases is not None:
+        current["aliases"] = list(aliases)
+
+    updated = _normalize_target_fund(current)
+    funds[idx] = updated
+    save_tracked_funds(funds, funds_file=funds_file)
+    return updated
+
+
+def delete_tracked_fund(
+    identifier: str,
+    funds_file: Path = TRACKED_FUNDS_FILE,
+) -> dict[str, Any]:
+    funds = _load_tracked_funds_from_disk(funds_file)
+    idx = _find_fund_index(funds, identifier)
+    if idx < 0:
+        raise KeyError(f"Tracked fund '{identifier}' not found.")
+    removed = funds.pop(idx)
+    save_tracked_funds(funds, funds_file=funds_file)
+    return removed
+
+
+set_target_funds(_load_tracked_funds_from_disk(TRACKED_FUNDS_FILE))
+
+
 def match_target_fund(
     fund_name: str,
     amc: str = "",
     fund_id: str = "",
+    target_funds: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
-    """Match a MUFAP table row against the 5 requested MCB / iSave funds."""
+    """Match a MUFAP table row against tracked funds, honoring per-fund AMC constraints."""
+    funds = target_funds if target_funds is not None else TARGET_FUNDS
     norm_name = _normalize_fund_name(fund_name)
     amc_lower = (amc or "").strip().lower()
 
-    # Enforce AMC guard whenever AMC text is available in the row so other
-    # asset managers (Meezan, NBP, UBL, ABL, Faysal, etc.) can never collide.
-    if amc_lower and "mcb" not in amc_lower and not norm_name.startswith(("alhamra ", "mcb ")):
-        return None
+    def _amc_allowed(target: dict[str, Any]) -> bool:
+        req_amc = (target.get("amc_filter") or "").strip().lower()
+        if not req_amc or not amc_lower:
+            return True
+        if req_amc in amc_lower:
+            return True
+        if req_amc == "mcb" and norm_name.startswith(("alhamra ", "mcb ")):
+            return True
+        return False
 
     clean_id = (fund_id or "").strip()
-    if clean_id and clean_id in _TARGET_BY_FUND_ID:
-        candidate = _TARGET_BY_FUND_ID[clean_id]
-        if not norm_name or norm_name in candidate["aliases"]:
-            return candidate
+    if clean_id:
+        for candidate in funds:
+            if candidate.get("fund_id") == clean_id and _amc_allowed(candidate):
+                if not norm_name or norm_name in candidate["aliases"]:
+                    return candidate
 
     if not norm_name:
         return None
 
-    for target in TARGET_FUNDS:
-        if norm_name in target["aliases"]:
+    for target in funds:
+        if norm_name in target["aliases"] and _amc_allowed(target):
             return target
     return None
 
@@ -851,14 +1097,30 @@ def _find_previous_nav(target_key: str, today_iso: str, seen: dict[str, Any]) ->
     return max(candidates, key=lambda item: item[0])[1]
 
 
-def are_all_funds_updated_for_date(seen: dict[str, Any], target_date: date) -> bool:
-    """Return True iff every tracked fund already has a recorded NAV for `target_date`."""
+def count_updated_funds_for_date(
+    seen: dict[str, Any],
+    target_date: date,
+    target_funds: list[dict[str, Any]] | None = None,
+) -> tuple[int, int]:
+    """Return `(updated_count, total_tracked)` for `target_date`."""
+    funds = target_funds if target_funds is not None else TARGET_FUNDS
     date_iso = target_date.isoformat()
-    for target in TARGET_FUNDS:
+    updated = 0
+    for target in funds:
         rec = seen.get(_make_state_key(target["key"], date_iso))
-        if not isinstance(rec, dict) or not isinstance(rec.get("nav"), (int, float)):
-            return False
-    return True
+        if isinstance(rec, dict) and isinstance(rec.get("nav"), (int, float)):
+            updated += 1
+    return updated, len(funds)
+
+
+def are_all_funds_updated_for_date(
+    seen: dict[str, Any],
+    target_date: date,
+    target_funds: list[dict[str, Any]] | None = None,
+) -> bool:
+    """Return True iff every tracked fund already has a recorded NAV for `target_date`."""
+    updated, total = count_updated_funds_for_date(seen, target_date, target_funds=target_funds)
+    return total > 0 and updated >= total
 
 
 def evaluate_schedule_gate(
@@ -974,8 +1236,13 @@ def evaluate_fund_updates(
     return alerts
 
 
-def format_notification(alert: dict[str, Any], source_url: str = MUFAP_URL) -> tuple[str, str]:
-    """Return `(title, body)` for ntfy notification."""
+def format_notification(
+    alert: dict[str, Any],
+    source_url: str = MUFAP_URL,
+    updated_count: int | None = None,
+    total_tracked: int | None = None,
+) -> tuple[str, str]:
+    """Return `(title, body)` for ntfy notification with leading X/total tracked summary."""
     target = alert["target"]
     row = alert["row"]
     validity_dt: date = alert["validity_date"]
@@ -1001,11 +1268,19 @@ def format_notification(alert: dict[str, Any], source_url: str = MUFAP_URL) -> t
         if abs(diff) > 1e-6:
             nav_line += f" ({diff:+.4f} / {pct:+.2f}%)"
 
-    lines = [
-        f"{canonical_name} ({user_label})",
-        "",
-        nav_line,
-    ]
+    total = total_tracked if total_tracked is not None else len(TARGET_FUNDS)
+    lines: list[str] = []
+    if updated_count is not None and total > 0:
+        lines.append(f"{updated_count}/{total} funds tracked updated ({pretty_date} PKT)")
+        lines.append("")
+
+    lines.extend(
+        [
+            f"{canonical_name} ({user_label})",
+            "",
+            nav_line,
+        ]
+    )
 
     offer_val = row.get("offer_price")
     if isinstance(offer_val, (int, float)) and offer_val > 0:
@@ -1070,7 +1345,78 @@ def send_to_ntfy(message: str, title: str, link: str) -> bool:
         return False
 
 
-def main() -> None:
+def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="MUFAP Daily NAV Watcher & Tracked Fund Manager")
+    parser.add_argument("--list", action="store_true", help="List currently tracked funds")
+    parser.add_argument("--add", metavar="NAME", help="Add a new fund name to track")
+    parser.add_argument("--update", metavar="KEY_OR_NAME", help="Update an existing tracked fund")
+    parser.add_argument("--delete", metavar="KEY_OR_NAME", help="Delete a tracked fund")
+    parser.add_argument("--name", default="", help="New fund name when using --update")
+    parser.add_argument("--label", default="", help="Short display label for --add / --update")
+    parser.add_argument("--fund-id", default="", help="Optional MUFAP FundID")
+    parser.add_argument("--slug", default="", help="Optional Behtari fund slug")
+    parser.add_argument("--amc", default="", help="Optional AMC substring filter (e.g. mcb)")
+    parser.add_argument("--aliases", default="", help="Comma-separated name aliases")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = _parse_cli_args(argv)
+    aliases_list = (
+        [a.strip() for a in args.aliases.split(",") if a.strip()]
+        if args.aliases
+        else None
+    )
+
+    if args.add:
+        added = add_tracked_fund(
+            args.add,
+            user_label=args.label,
+            fund_id=args.fund_id,
+            behtari_slug=args.slug,
+            amc_filter=args.amc,
+            aliases=aliases_list,
+        )
+        print(
+            f"✔ Added tracked fund [{added['key']}]: {added['canonical_name']} "
+            f"(Total tracked: {len(TARGET_FUNDS)})"
+        )
+        return
+
+    if args.update:
+        updated = update_tracked_fund(
+            args.update,
+            canonical_name=args.name or None,
+            user_label=args.label or None,
+            fund_id=args.fund_id if args.fund_id else None,
+            behtari_slug=args.slug or None,
+            amc_filter=args.amc if args.amc else None,
+            aliases=aliases_list,
+        )
+        print(
+            f"✔ Updated tracked fund [{updated['key']}]: {updated['canonical_name']} "
+            f"(Label: {updated['user_label']})"
+        )
+        return
+
+    if args.delete:
+        removed = delete_tracked_fund(args.delete)
+        print(
+            f"✔ Deleted tracked fund [{removed['key']}]: {removed['canonical_name']} "
+            f"(Remaining tracked: {len(TARGET_FUNDS)})"
+        )
+        return
+
+    load_tracked_funds()
+    if args.list:
+        print(f"Tracked MUFAP funds ({len(TARGET_FUNDS)}):")
+        for idx, fund in enumerate(TARGET_FUNDS, 1):
+            print(
+                f"  {idx}. {fund['canonical_name']} [{fund['key']}] "
+                f"(Label: {fund['user_label']} | Slug: {fund['behtari_slug']})"
+            )
+        return
+
     now_utc = datetime.now(timezone.utc)
     now_pkt = now_utc.astimezone(PKT)
     force = os.getenv("MUFAP_FORCE_CHECK") == "1"
@@ -1087,6 +1433,9 @@ def main() -> None:
         return
 
     seen = load_seen()
+    cur_updated, total_tracked = count_updated_funds_for_date(seen, now_pkt.date())
+    print(f"  ▸ Summary: {cur_updated}/{total_tracked} funds tracked updated for {now_pkt.date().isoformat()} (PKT)")
+
     allowed, gate_reason = evaluate_schedule_gate(seen, now_utc=now_utc, force=force)
     if not allowed:
         print(f"  ▸ {gate_reason}")
@@ -1142,21 +1491,37 @@ def main() -> None:
             )
 
     if matched_count == 0:
-        print("  ⚠  Zero target MCB/iSave funds matched across sources.", file=sys.stderr)
+        print("  ⚠  Zero target tracked funds matched across sources.", file=sys.stderr)
         return
 
     alerts = evaluate_fund_updates(parsed_rows, seen, now_utc=now_utc)
     if not alerts:
         print(
-            f"\nNo new MCB/iSave NAV updates for PKT date {now_pkt.date().isoformat()} — done."
+            f"\nNo new NAV updates ({cur_updated}/{total_tracked} funds tracked updated for {now_pkt.date().isoformat()}) — done."
         )
         return
+
+    today_iso = now_pkt.date().isoformat()
+    already_updated_keys = {
+        t["key"]
+        for t in TARGET_FUNDS
+        if isinstance(seen.get(_make_state_key(t["key"], today_iso)), dict)
+        and isinstance(seen[_make_state_key(t["key"], today_iso)].get("nav"), (int, float))
+    }
+    projected_updated_keys = already_updated_keys | {a["target"]["key"] for a in alerts}
+    projected_updated_count = len(projected_updated_keys)
+    total_tracked = len(TARGET_FUNDS)
 
     sent = 0
     for alert in alerts:
         target = alert["target"]
         row = alert["row"]
-        title, body = format_notification(alert, source_url=source_url)
+        title, body = format_notification(
+            alert,
+            source_url=source_url,
+            updated_count=projected_updated_count,
+            total_tracked=total_tracked,
+        )
         if send_to_ntfy(body, title=title, link=source_url):
             sent += 1
             skey = _make_state_key(target["key"], alert["validity_iso"])
@@ -1173,10 +1538,13 @@ def main() -> None:
         else:
             print(f"  ⚠  Failed to send notification for {target['canonical_name']}", file=sys.stderr)
 
-    print(f"\n  ✔ Sent {sent} MUFAP NAV alert(s) to ntfy topic: {MUFAP_NTFY_TOPIC}")
+    final_updated, total_tracked = count_updated_funds_for_date(seen, now_pkt.date())
+    print(
+        f"\n  ✔ Sent {sent} MUFAP NAV alert(s) ({final_updated}/{total_tracked} funds tracked updated) to ntfy topic: {MUFAP_NTFY_TOPIC}"
+    )
     if are_all_funds_updated_for_date(seen, now_pkt.date()):
         print(
-            f"  ✔ All {len(TARGET_FUNDS)} funds updated for {now_pkt.date().isoformat()} (PKT) — remaining checks today will stop early."
+            f"  ✔ All {total_tracked} funds updated for {now_pkt.date().isoformat()} (PKT) — remaining checks today will stop early."
         )
 
 

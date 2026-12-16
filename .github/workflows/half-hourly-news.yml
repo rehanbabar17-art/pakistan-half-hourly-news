@@ -244,6 +244,7 @@ jobs:
       - name: Check MUFAP NAV updates & send to ntfy
         env:
           MUFAP_NTFY_TOPIC: ${{ secrets.MUFAP_NTFY_TOPIC || 'isave-funds-mcb-38keg3pdqgddr37ijhtt7jyn' }}
+          MUFAP_TRACKED_FUNDS_URL: ${{ vars.MUFAP_TRACKED_FUNDS_URL || '' }}
           NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
         run: |
           rc=0

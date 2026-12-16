@@ -87,9 +87,10 @@ Reads conflict data posts from Armed Conflict Location & Event Data Project (`@A
 
 ## 📈 MCB / iSave MUFAP Daily NAV Watcher (`scripts/fetch_mufap_nav.py`)
 
-Monitors daily NAV updates for 5 Alhamra / MCB iSave funds (`Alhamra Islamic Income Fund`, `Alhamra Islamic Stock Fund`, `Alhamra Daily Dividend Fund`, `Alhamra Cash Management Optimizer`, and `Alhamra Islamic Energy Fund`) under `half-hourly-news.yml` and sends notifications directly to `isave-funds-mcb-38keg3pdqgddr37ijhtt7jyn` (overridable via `MUFAP_NTFY_TOPIC`).
+Monitors daily NAV updates for funds configured in `tracked_funds.json` (defaulting to the 5 Alhamra / MCB iSave funds) under `half-hourly-news.yml` and sends notifications starting with an `X/<total> funds tracked updated` progress summary directly to `isave-funds-mcb-38keg3pdqgddr37ijhtt7jyn` (overridable via `MUFAP_NTFY_TOPIC`).
 
-- **Schedule Guard (PKT, UTC+5)**: Runs checks **only after 6:00 PM PKT** on **Monday–Friday** (skips Saturday and Sunday), and stops further checks for the day once all 5 tracked funds have published today's NAV.
+- **Schedule Guard (PKT, UTC+5)**: Runs checks **only after 6:00 PM PKT** on **Monday–Friday** (skips Saturday and Sunday), and stops further checks for the day once all tracked funds have published today's NAV.
+- **Manage Tracked Funds**: Edit `tracked_funds.json` directly or use CLI flags `--list`, `--add "Fund Name"`, `--update <key> --name "New Name"`, or `--delete <key>` (or point `MUFAP_TRACKED_FUNDS_URL` to a hosted JSON list).
 
 ## 🚀 Quick start (local)
 

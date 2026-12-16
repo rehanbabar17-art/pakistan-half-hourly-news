@@ -1,0 +1,66 @@
+[
+  {
+    "key": "islamic_income",
+    "user_label": "Islamic Income Fund",
+    "canonical_name": "Alhamra Islamic Income Fund",
+    "fund_id": "12737",
+    "behtari_slug": "alhamra-islamic-income-fund",
+    "amc_filter": "mcb",
+    "aliases": [
+      "alhamra islamic income fund",
+      "alhamra islamic income",
+      "mcb islamic income fund"
+    ]
+  },
+  {
+    "key": "islamic_stock",
+    "user_label": "Islamic Stock Fund",
+    "canonical_name": "Alhamra Islamic Stock Fund",
+    "fund_id": "12733",
+    "behtari_slug": "alhamra-islamic-stock-fund",
+    "amc_filter": "mcb",
+    "aliases": [
+      "alhamra islamic stock fund",
+      "alhamra islamic stock",
+      "mcb islamic stock fund"
+    ]
+  },
+  {
+    "key": "daily_dividend",
+    "user_label": "Daily Dividend Fund",
+    "canonical_name": "Alhamra Daily Dividend Fund",
+    "fund_id": "12743",
+    "behtari_slug": "alhamra-daily-dividend-fund",
+    "amc_filter": "mcb",
+    "aliases": [
+      "alhamra daily dividend fund",
+      "alhamra daily dividend",
+      "mcb daily dividend fund"
+    ]
+  },
+  {
+    "key": "cash_management_optimizer",
+    "user_label": "Cash Management Optimizer Fund",
+    "canonical_name": "Alhamra Cash Management Optimizer",
+    "fund_id": "",
+    "behtari_slug": "alhamra-cash-management-optimizer",
+    "amc_filter": "mcb",
+    "aliases": [
+      "alhamra cash management optimizer",
+      "alhamra cash management optimizer fund"
+    ]
+  },
+  {
+    "key": "islamic_energy",
+    "user_label": "ISLAMIC ENERGY FUND",
+    "canonical_name": "Alhamra Islamic Energy Fund",
+    "fund_id": "15173",
+    "behtari_slug": "alhamra-islamic-energy-fund",
+    "amc_filter": "mcb",
+    "aliases": [
+      "alhamra islamic energy fund",
+      "alhamra islamic energy",
+      "mcb islamic energy fund"
+    ]
+  }
+]
