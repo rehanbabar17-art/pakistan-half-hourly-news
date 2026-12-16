@@ -1,0 +1,382 @@
+from datetime import date, datetime, timezone
+import os
+from pathlib import Path
+import sys
+import time
+import unittest
+
+os.environ["MUFAP_TEST_MODE"] = "1"
+os.environ.setdefault("MUFAP_NTFY_TOPIC", "mufap-test-topic")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+import fetch_mufap_nav as mufap
+
+
+SAMPLE_TAB1_HTML = """
+<!DOCTYPE html>
+<html>
+<body>
+  <table class="table table-bordered">
+    <thead>
+      <tr>
+        <th>Sector</th>
+        <th>AMC</th>
+        <th>Fund</th>
+        <th>Category</th>
+        <th>Rating</th>
+        <th>Benchmark</th>
+        <th>Validity Date</th>
+        <th>NAV</th>
+        <th>YTD</th>
+        <th>MTD</th>
+        <th>1 Day</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr class="fund-block">
+        <td>Open End</td>
+        <td>Al Meezan Investment Management Limited</td>
+        <td><a href="/FundProfile/FundDetail?FundID=11111">Meezan Islamic Income Fund</a></td>
+        <td>Shariah Compliant Income</td>
+        <td>A+(f)</td>
+        <td>6M PKISRV</td>
+        <td>Dec 16, 2026</td>
+        <td>55.1234</td>
+        <td>8.12%</td>
+        <td>0.85%</td>
+        <td>0.03%</td>
+      </tr>
+      <tr class="fund-block">
+        <td>Open End</td>
+        <td>MCB Investment Management Limited</td>
+        <td><a href="/FundProfile/FundDetail?FundID=12737">Alhamra Islamic Income Fund</a></td>
+        <td>Shariah Compliant Income</td>
+        <td>AA-(f)</td>
+        <td>6M PKISRV</td>
+        <td>Dec 16, 2026</td>
+        <td>109.8122</td>
+        <td>9.45%</td>
+        <td>0.92%</td>
+        <td>0.04%</td>
+      </tr>
+      <tr class="fund-block">
+        <td>Open End</td>
+        <td>MCB Investment Management Limited</td>
+        <td><a href="/FundProfile/FundDetail?FundID=12733">Alhamra Islamic Stock Fund</a></td>
+        <td>Shariah Compliant Equity</td>
+        <td>N/A</td>
+        <td>KMI-30</td>
+        <td>Dec 16, 2026</td>
+        <td>29.5500</td>
+        <td>22.10%</td>
+        <td>2.15%</td>
+        <td>0.51%</td>
+      </tr>
+      <tr class="fund-block">
+        <td>Open End</td>
+        <td>MCB Investment Management Limited</td>
+        <td><a href="/FundProfile/FundDetail?FundID=12743">Alhamra Daily Dividend Fund</a></td>
+        <td>Shariah Compliant Income</td>
+        <td>AA(f)</td>
+        <td>3M PKISRV</td>
+        <td>Dec 16, 2026</td>
+        <td>100.0000</td>
+        <td>8.80%</td>
+        <td>0.75%</td>
+        <td>0.02%</td>
+      </tr>
+      <tr class="fund-block">
+        <td>Open End</td>
+        <td>MCB Investment Management Limited</td>
+        <td><a href="/FundProfile/FundDetail?FundID=12999">Alhamra Cash Management Optimizer</a></td>
+        <td>Shariah Compliant Money Market</td>
+        <td>AA(f)</td>
+        <td>3M PKISRV</td>
+        <td>Dec 16, 2026</td>
+        <td>105.5678</td>
+        <td>10.66%</td>
+        <td>10.68%</td>
+        <td>10.44%</td>
+      </tr>
+      <tr class="fund-block">
+        <td>Open End</td>
+        <td>MCB Investment Management Limited</td>
+        <td><a href="/FundProfile/FundDetail?FundID=15173">Alhamra Islamic Energy Fund</a></td>
+        <td>Shariah Compliant Equity</td>
+        <td>N/A</td>
+        <td>KMI-30</td>
+        <td>Dec 15, 2026</td>
+        <td>90.8656</td>
+        <td>14.20%</td>
+        <td>-0.45%</td>
+        <td>-0.96%</td>
+      </tr>
+      <tr class="fund-block">
+        <td>Open End</td>
+        <td>MCB Investment Management Limited</td>
+        <td><a href="/FundProfile/FundDetail?FundID=12722">MCB DCF Income Fund</a></td>
+        <td>Income</td>
+        <td>AA-(f)</td>
+        <td>6M KIBOR</td>
+        <td>Dec 16, 2026</td>
+        <td>114.5200</td>
+        <td>9.00%</td>
+        <td>0.80%</td>
+        <td>0.03%</td>
+      </tr>
+    </tbody>
+  </table>
+</body>
+</html>
+"""
+
+SAMPLE_TAB3_HTML = """
+<table>
+  <thead>
+    <tr>
+      <th>Sector</th>
+      <th>AMC</th>
+      <th>Fund</th>
+      <th>Category</th>
+      <th>Inception Date</th>
+      <th>Offer</th>
+      <th>Repurchase</th>
+      <th>NAV</th>
+      <th>Validity Date</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr class="fund-block">
+      <td>Open End</td>
+      <td>MCB Investment Management Limited</td>
+      <td><a href="/FundProfile/FundDetail?FundID=15173">Alhamra Islamic Energy Fund</a></td>
+      <td>Shariah Compliant Equity</td>
+      <td>Jul 02, 2026</td>
+      <td>94.2500</td>
+      <td>91.1000</td>
+      <td>91.1000</td>
+      <td>Dec 16, 2026</td>
+    </tr>
+  </tbody>
+</table>
+"""
+
+
+class MufapNavWatcherTests(unittest.TestCase):
+    def test_default_ntfy_topic_matches_requested_topic(self):
+        self.assertEqual(
+            mufap.DEFAULT_MUFAP_NTFY_TOPIC,
+            "isave-funds-mcb-38keg3pdqgddr37ijhtt7jyn",
+        )
+        self.assertEqual(
+            mufap.MUFAP_URL,
+            "https://www.mufap.com.pk/Industry/IndustryStatDaily?tab=1",
+        )
+
+    def test_parses_all_five_mcb_funds_and_ignores_other_amcs_and_unlisted_funds(self):
+        rows = mufap.parse_mufap_html(SAMPLE_TAB1_HTML)
+        self.assertEqual(len(rows), 7)
+
+        matched_keys = []
+        for row in rows:
+            target = mufap.match_target_fund(
+                row["fund_name"], amc=row["amc"], fund_id=row["fund_id"]
+            )
+            if target:
+                matched_keys.append(target["key"])
+
+        self.assertEqual(
+            matched_keys,
+            [
+                "islamic_income",
+                "islamic_stock",
+                "daily_dividend",
+                "cash_management_optimizer",
+                "islamic_energy",
+            ],
+        )
+
+    def test_rejects_other_amc_with_similar_fund_name(self):
+        self.assertIsNone(
+            mufap.match_target_fund(
+                "Meezan Islamic Income Fund",
+                amc="Al Meezan Investment Management Limited",
+                fund_id="11111",
+            )
+        )
+        self.assertIsNone(
+            mufap.match_target_fund(
+                "Islamic Income Fund",
+                amc="NBP Fund Management Limited",
+            )
+        )
+        self.assertIsNone(
+            mufap.match_target_fund(
+                "MCB DCF Income Fund",
+                amc="MCB Investment Management Limited",
+                fund_id="12722",
+            )
+        )
+        # Conventional MCB Cash Management Optimizer must NOT match Alhamra Cash Management Optimizer
+        self.assertIsNone(
+            mufap.match_target_fund(
+                "MCB Cash Management Optimizer",
+                amc="MCB Investment Management Limited",
+                fund_id="12723",
+            )
+        )
+        matched_opt = mufap.match_target_fund(
+            "Alhamra Cash Management Optimizer Fund",
+            amc="MCB Investment Management Limited",
+        )
+        self.assertIsNotNone(matched_opt)
+        self.assertEqual(matched_opt["key"], "cash_management_optimizer")
+        self.assertEqual(matched_opt["canonical_name"], "Alhamra Cash Management Optimizer")
+
+    def test_pkt_timezone_and_stale_yesterday_row_filtering(self):
+        rows = mufap.parse_mufap_html(SAMPLE_TAB1_HTML)
+        # 2026-12-16 14:30 UTC == 2026-12-16 19:30 PKT (Energy fund still on Dec 15 -> excluded)
+        now_utc = datetime(2026, 12, 16, 14, 30, tzinfo=timezone.utc)
+        alerts = mufap.evaluate_fund_updates(rows, seen={}, now_utc=now_utc)
+        keys = [a["target"]["key"] for a in alerts]
+        self.assertEqual(
+            keys,
+            [
+                "islamic_income",
+                "islamic_stock",
+                "daily_dividend",
+                "cash_management_optimizer",
+            ],
+        )
+
+        # Boundary test: 2026-12-15 19:30 UTC == 2026-12-16 00:30 PKT (already Dec 16 in PKT!)
+        pkt_midnight_utc = datetime(2026, 12, 15, 19, 30, tzinfo=timezone.utc)
+        alerts_boundary = mufap.evaluate_fund_updates(rows, seen={}, now_utc=pkt_midnight_utc)
+        self.assertEqual(len(alerts_boundary), 4)
+
+    def test_dedup_suppresses_repeat_same_day_nav_and_allows_intraday_revision(self):
+        rows = mufap.parse_mufap_html(SAMPLE_TAB1_HTML)
+        now_utc = datetime(2026, 12, 16, 14, 30, tzinfo=timezone.utc)
+
+        seen = {
+            "islamic_income:2026-12-15": {
+                "fund_key": "islamic_income",
+                "validity_date": "2026-12-15",
+                "nav": 109.7703,
+                "ts": int(time.time()) - 86_400,
+            },
+            "islamic_stock:2026-12-16": {
+                "fund_key": "islamic_stock",
+                "validity_date": "2026-12-16",
+                "nav": 29.55,
+                "ts": int(time.time()),
+            },
+            "daily_dividend:2026-12-16": {
+                "fund_key": "daily_dividend",
+                "validity_date": "2026-12-16",
+                "nav": 100.0,
+                "ts": int(time.time()),
+            },
+            "cash_management_optimizer:2026-12-16": {
+                "fund_key": "cash_management_optimizer",
+                "validity_date": "2026-12-16",
+                "nav": 105.5000,  # Intraday revision to 105.5678 -> should trigger update
+                "ts": int(time.time()),
+            },
+        }
+
+        alerts = mufap.evaluate_fund_updates(rows, seen=seen, now_utc=now_utc)
+        self.assertEqual(len(alerts), 2)
+        self.assertEqual(alerts[0]["target"]["key"], "islamic_income")
+        self.assertEqual(alerts[0]["update_type"], "NEW TODAY NAV")
+        self.assertAlmostEqual(alerts[0]["baseline_nav"], 109.7703)
+
+        self.assertEqual(alerts[1]["target"]["key"], "cash_management_optimizer")
+        self.assertEqual(alerts[1]["update_type"], "UPDATED TODAY NAV")
+
+        title, body = mufap.format_notification(alerts[0])
+        self.assertIn("Alhamra Islamic Income Fund NAV: Rs. 109.8122 (Dec 16, 2026)", title)
+        self.assertIn("Validity Date: Dec 16, 2026 (PKT)", body)
+        self.assertIn("https://www.mufap.com.pk/Industry/IndustryStatDaily?tab=1", body)
+        self.assertFalse(mufap.send_to_ntfy(body, title, link=""))
+
+    def test_parses_tab3_columns_with_offer_and_repurchase_prices(self):
+        rows = mufap.parse_mufap_html(SAMPLE_TAB3_HTML)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["validity_date"], date(2026, 12, 16))
+        self.assertAlmostEqual(row["nav"], 91.10)
+        self.assertAlmostEqual(row["offer_price"], 94.25)
+
+    def test_date_format_variants(self):
+        self.assertEqual(mufap.parse_mufap_date("Dec 16, 2026"), date(2026, 12, 16))
+        self.assertEqual(mufap.parse_mufap_date("16-Dec-2026"), date(2026, 12, 16))
+        self.assertEqual(mufap.parse_mufap_date("2026-12-16"), date(2026, 12, 16))
+        self.assertEqual(mufap.parse_mufap_date("16/12/2026"), date(2026, 12, 16))
+
+    def test_schedule_gate_skips_before_6pm_weekends_and_when_all_five_updated(self):
+        # Wednesday Dec 16, 2026 17:59 PKT == 12:59 UTC -> skip (before 6:00 PM PKT)
+        before_6pm = datetime(2026, 12, 16, 12, 59, tzinfo=timezone.utc)
+        ok, reason = mufap.evaluate_schedule_gate({}, now_utc=before_6pm)
+        self.assertFalse(ok)
+        self.assertIn("6:00 PM PKT", reason)
+
+        # Wednesday Dec 16, 2026 18:00 PKT == 13:00 UTC -> allowed
+        at_6pm = datetime(2026, 12, 16, 13, 0, tzinfo=timezone.utc)
+        ok_at, _ = mufap.evaluate_schedule_gate({}, now_utc=at_6pm)
+        self.assertTrue(ok_at)
+
+        # Saturday Dec 19, 2026 19:00 PKT == 14:00 UTC -> skip weekend
+        saturday_evening = datetime(2026, 12, 19, 14, 0, tzinfo=timezone.utc)
+        ok_sat, reason_sat = mufap.evaluate_schedule_gate({}, now_utc=saturday_evening)
+        self.assertFalse(ok_sat)
+        self.assertIn("Saturday", reason_sat)
+
+        # Sunday Dec 20, 2026 20:00 PKT == 15:00 UTC -> skip weekend
+        sunday_evening = datetime(2026, 12, 20, 15, 0, tzinfo=timezone.utc)
+        ok_sun, reason_sun = mufap.evaluate_schedule_gate({}, now_utc=sunday_evening)
+        self.assertFalse(ok_sun)
+        self.assertIn("Sunday", reason_sun)
+
+        # 4 of 5 updated today -> still allowed to keep watching for the 5th fund
+        partial_seen = {
+            "islamic_income:2026-12-16": {"nav": 109.8496, "ts": int(time.time())},
+            "islamic_stock:2026-12-16": {"nav": 29.38, "ts": int(time.time())},
+            "daily_dividend:2026-12-16": {"nav": 100.0, "ts": int(time.time())},
+            "cash_management_optimizer:2026-12-16": {"nav": 105.5678, "ts": int(time.time())},
+        }
+        ok_partial, _ = mufap.evaluate_schedule_gate(partial_seen, now_utc=at_6pm)
+        self.assertTrue(ok_partial)
+
+        # All 5 updated today -> stop looking for the rest of Dec 16
+        full_seen = {
+            **partial_seen,
+            "islamic_energy:2026-12-16": {"nav": 90.0617, "ts": int(time.time())},
+        }
+        ok_full, reason_full = mufap.evaluate_schedule_gate(full_seen, now_utc=at_6pm)
+        self.assertFalse(ok_full)
+        self.assertIn("All 5 funds already updated", reason_full)
+
+        # Next weekday (Thursday Dec 17, 2026 18:00 PKT == 13:00 UTC) -> resumes normally
+        next_day_6pm = datetime(2026, 12, 17, 13, 0, tzinfo=timezone.utc)
+        ok_next, _ = mufap.evaluate_schedule_gate(full_seen, now_utc=next_day_6pm)
+        self.assertTrue(ok_next)
+
+    def test_parses_behtari_embedded_json_fallback(self):
+        sample_html = (
+            '<script>self.__next_f.push([1,"\\"initialFund\\":{\\"id\\":\\"65b8cfbc\\",'
+            '\\"name\\":\\"Alhamra Cash Management Optimizer\\",\\"type\\":\\"Shariah-Compliant\\",'
+            '\\"nav\\":105.5678,\\"nav_dt\\":\\"2026-12-16\\",'
+            '\\"ret\\":{\\"1d\\":0.1044,\\"mtd\\":0.1068,\\"ytd\\":0.1066}}"])</script>'
+        )
+        target = mufap._TARGET_BY_KEY["cash_management_optimizer"]
+        rec = mufap.parse_behtari_fund_html(sample_html, target)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec["fund_name"], "Alhamra Cash Management Optimizer")
+        self.assertAlmostEqual(rec["nav"], 105.5678)
+        self.assertEqual(rec["validity_date"], date(2026, 12, 16))
+        self.assertEqual(rec["ytd"], "10.66%")
+
+
+if __name__ == "__main__":
+    unittest.main()

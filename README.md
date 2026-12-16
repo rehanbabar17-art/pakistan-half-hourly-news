@@ -85,6 +85,12 @@ A dedicated Formula 1 news module runs in parallel under the **same GitHub Actio
 
 Reads conflict data posts from Armed Conflict Location & Event Data Project (`@ACLEDINFO`) under the same half-hourly workflow (`half-hourly-news.yml`), maintains an isolated 72-hour rolling deduplication cache (`seen_acled_articles.json`) synced with ntfy topic history, and forwards new updates directly to `IncidentUpdatesWarX7B9N2V4C8Z1M5` (overridable via `ACLED_NTFY_TOPIC`).
 
+## 📈 MCB / iSave MUFAP Daily NAV Watcher (`scripts/fetch_mufap_nav.py`)
+
+Monitors daily NAV updates for 5 Alhamra / MCB iSave funds (`Alhamra Islamic Income Fund`, `Alhamra Islamic Stock Fund`, `Alhamra Daily Dividend Fund`, `Alhamra Cash Management Optimizer`, and `Alhamra Islamic Energy Fund`) under `half-hourly-news.yml` and sends notifications directly to `isave-funds-mcb-38keg3pdqgddr37ijhtt7jyn` (overridable via `MUFAP_NTFY_TOPIC`).
+
+- **Schedule Guard (PKT, UTC+5)**: Runs checks **only after 6:00 PM PKT** on **Monday–Friday** (skips Saturday and Sunday), and stops further checks for the day once all 5 tracked funds have published today's NAV.
+
 ## 🚀 Quick start (local)
 
 ```bash
@@ -95,4 +101,5 @@ NTFY_TOPIC=your_random_topic_name python scripts/fetch_news.py
 F1_NTFY_TOPIC=f1-race-alerts-7q4m9x2k8v6p python scripts/fetch_f1_news.py
 TELEGRAM_NTFY_TOPIC=IncidentUpdatesWarX7B9N2V4C8Z1M5 python scripts/fetch_telegram_war_noir.py
 ACLED_NTFY_TOPIC=IncidentUpdatesWarX7B9N2V4C8Z1M5 python scripts/fetch_acled_twitter.py
+MUFAP_NTFY_TOPIC=isave-funds-mcb-38keg3pdqgddr37ijhtt7jyn python scripts/fetch_mufap_nav.py
 ```
