@@ -6,6 +6,7 @@
     "fund_id": "12737",
     "behtari_slug": "alhamra-islamic-income-fund",
     "amc_filter": "mcb",
+    "fund_type": "mutual",
     "aliases": [
       "alhamra islamic income fund",
       "alhamra islamic income",
@@ -19,6 +20,7 @@
     "fund_id": "12733",
     "behtari_slug": "alhamra-islamic-stock-fund",
     "amc_filter": "mcb",
+    "fund_type": "mutual",
     "aliases": [
       "alhamra islamic stock fund",
       "alhamra islamic stock",
@@ -32,6 +34,7 @@
     "fund_id": "12743",
     "behtari_slug": "alhamra-daily-dividend-fund",
     "amc_filter": "mcb",
+    "fund_type": "mutual",
     "aliases": [
       "alhamra daily dividend fund",
       "alhamra daily dividend",
@@ -45,6 +48,7 @@
     "fund_id": "",
     "behtari_slug": "alhamra-cash-management-optimizer",
     "amc_filter": "mcb",
+    "fund_type": "mutual",
     "aliases": [
       "alhamra cash management optimizer",
       "alhamra cash management optimizer fund"
@@ -57,10 +61,56 @@
     "fund_id": "15173",
     "behtari_slug": "alhamra-islamic-energy-fund",
     "amc_filter": "mcb",
+    "fund_type": "mutual",
     "aliases": [
       "alhamra islamic energy fund",
       "alhamra islamic energy",
       "mcb islamic energy fund"
+    ]
+  },
+  {
+    "key": "hbl_ipf_esf",
+    "user_label": "HBL IPF-EQUITY SUB FUND (HBLIPF-ESF)",
+    "canonical_name": "HBL Islamic Pension Fund - Equity Sub-Fund",
+    "fund_id": "",
+    "behtari_slug": "hbl-islamic-pension-fund-equity-sub-fund",
+    "amc_filter": "hbl",
+    "fund_type": "pension",
+    "aliases": [
+      "hbl islamic pension fund equity sub fund",
+      "hbl ipf equity sub fund",
+      "hblipf esf",
+      "hbl ipf esf"
+    ]
+  },
+  {
+    "key": "hbl_ipf_dsf",
+    "user_label": "HBL IPF-DEBT SUB FUND (HBLIPF-DSF)",
+    "canonical_name": "HBL Islamic Pension Fund - Debt Sub-Fund",
+    "fund_id": "",
+    "behtari_slug": "hbl-islamic-pension-fund-debt-sub-fund",
+    "amc_filter": "hbl",
+    "fund_type": "pension",
+    "aliases": [
+      "hbl islamic pension fund debt sub fund",
+      "hbl ipf debt sub fund",
+      "hblipf dsf",
+      "hbl ipf dsf"
+    ]
+  },
+  {
+    "key": "hbl_ipf_mmsf",
+    "user_label": "HBL IPF-MONEY MARKET SUB FUND (HBLIPF-MMSF)",
+    "canonical_name": "HBL Islamic Pension Fund - Money Market Sub-Fund",
+    "fund_id": "",
+    "behtari_slug": "hbl-islamic-pension-fund-money-market-sub-fund",
+    "amc_filter": "hbl",
+    "fund_type": "pension",
+    "aliases": [
+      "hbl islamic pension fund money market sub fund",
+      "hbl ipf money market sub fund",
+      "hblipf mmsf",
+      "hbl ipf mmsf"
     ]
   }
 ]

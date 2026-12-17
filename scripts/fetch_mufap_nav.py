@@ -78,8 +78,8 @@ WEEKEND_WEEKDAYS = (5, 6)  # Saturday (5) and Sunday (6)
 
 SEEN_RETENTION_DAYS = 14
 NTFY_SYNC_HOURS = 72
-FETCH_ATTEMPTS = max(1, int(os.getenv("MUFAP_FETCH_ATTEMPTS") or "8"))
-FETCH_TIMEOUT = max(5, int(os.getenv("MUFAP_FETCH_TIMEOUT") or "35"))
+FETCH_ATTEMPTS = max(1, int(os.getenv("MUFAP_FETCH_ATTEMPTS") or "2"))
+FETCH_TIMEOUT = max(4, int(os.getenv("MUFAP_FETCH_TIMEOUT") or "8"))
 BEHTARI_BASE_URL = (
     os.getenv("MUFAP_BEHTARI_BASE_URL") or "https://behtari.com/mutual-funds"
 ).strip().rstrip("/")
@@ -146,10 +146,56 @@ DEFAULT_TARGET_FUNDS: list[dict[str, Any]] = [
         "fund_id": "15173",
         "behtari_slug": "alhamra-islamic-energy-fund",
         "amc_filter": "mcb",
+        "fund_type": "mutual",
         "aliases": (
             "alhamra islamic energy fund",
             "alhamra islamic energy",
             "mcb islamic energy fund",
+        ),
+    },
+    {
+        "key": "hbl_ipf_esf",
+        "user_label": "HBL IPF-EQUITY SUB FUND (HBLIPF-ESF)",
+        "canonical_name": "HBL Islamic Pension Fund - Equity Sub-Fund",
+        "fund_id": "",
+        "behtari_slug": "hbl-islamic-pension-fund-equity-sub-fund",
+        "amc_filter": "hbl",
+        "fund_type": "pension",
+        "aliases": (
+            "hbl islamic pension fund equity sub fund",
+            "hbl ipf equity sub fund",
+            "hblipf esf",
+            "hbl ipf esf",
+        ),
+    },
+    {
+        "key": "hbl_ipf_dsf",
+        "user_label": "HBL IPF-DEBT SUB FUND (HBLIPF-DSF)",
+        "canonical_name": "HBL Islamic Pension Fund - Debt Sub-Fund",
+        "fund_id": "",
+        "behtari_slug": "hbl-islamic-pension-fund-debt-sub-fund",
+        "amc_filter": "hbl",
+        "fund_type": "pension",
+        "aliases": (
+            "hbl islamic pension fund debt sub fund",
+            "hbl ipf debt sub fund",
+            "hblipf dsf",
+            "hbl ipf dsf",
+        ),
+    },
+    {
+        "key": "hbl_ipf_mmsf",
+        "user_label": "HBL IPF-MONEY MARKET SUB FUND (HBLIPF-MMSF)",
+        "canonical_name": "HBL Islamic Pension Fund - Money Market Sub-Fund",
+        "fund_id": "",
+        "behtari_slug": "hbl-islamic-pension-fund-money-market-sub-fund",
+        "amc_filter": "hbl",
+        "fund_type": "pension",
+        "aliases": (
+            "hbl islamic pension fund money market sub fund",
+            "hbl ipf money market sub fund",
+            "hblipf mmsf",
+            "hbl ipf mmsf",
         ),
     },
 ]
@@ -747,7 +793,7 @@ def _fetch_via_curl_cffi(url: str) -> str:
 
     for attempt in range(1, FETCH_ATTEMPTS + 1):
         if attempt > 1:
-            time.sleep(min(12.0, attempt * 2.5 + random.uniform(0.5, 2.0)))
+            time.sleep(min(2.0, attempt * 1.0))
         impersonate = profiles[(attempt - 1) % len(profiles)]
         try:
             resp = cf_requests.get(
@@ -791,7 +837,7 @@ const url = {json.dumps(url)};
 const maxAttempts = {FETCH_ATTEMPTS};
 let lastStatus = 0;
 for (let i = 1; i <= maxAttempts; i++) {{
-  if (i > 1) await new Promise(r => setTimeout(r, Math.min(12000, i * 2500)));
+  if (i > 1) await new Promise(r => setTimeout(r, Math.min(2000, i * 1000)));
   try {{
     const res = await gotScraping({{
       url,
@@ -934,10 +980,21 @@ def parse_behtari_fund_html(html: str, target: dict[str, Any]) -> dict[str, Any]
         if nav_val <= 0:
             continue
         ret = obj.get("ret") if isinstance(obj.get("ret"), dict) else {}
+        amc_obj = obj.get("amc") if isinstance(obj.get("amc"), dict) else {}
+        amc_name = str(
+            amc_obj.get("name")
+            or (
+                "HBL Asset Management Limited"
+                if target.get("amc_filter") == "hbl"
+                else "MCB Investment Management Limited"
+                if target.get("amc_filter") == "mcb"
+                else ""
+            )
+        )
         return {
             "fund_id": target.get("fund_id", ""),
             "fund_name": str(obj.get("name") or target["canonical_name"]),
-            "amc": "MCB Investment Management Limited",
+            "amc": amc_name,
             "category": str(obj.get("type") or ""),
             "nav": nav_val,
             "nav_raw": f"{nav_val:.4f}",
@@ -954,7 +1011,7 @@ def parse_behtari_fund_html(html: str, target: dict[str, Any]) -> dict[str, Any]
     return None
 
 
-def fetch_behtari_records() -> list[dict[str, Any]]:
+def fetch_behtari_records(targets: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Fallback fetcher reading MUFAP-synced official NAVs from Behtari fund pages."""
     records: list[dict[str, Any]] = []
     headers = {
@@ -964,7 +1021,7 @@ def fetch_behtari_records() -> list[dict[str, Any]]:
         ),
         "Accept-Language": "en-US,en;q=0.9",
     }
-    for target in TARGET_FUNDS:
+    for target in (targets if targets is not None else TARGET_FUNDS):
         slug = target.get("behtari_slug")
         if not slug:
             continue
@@ -1050,16 +1107,21 @@ def _sync_seen_from_ntfy(seen: dict[str, Any]) -> dict[str, Any]:
                 continue
 
             validity_iso = parsed_dt.isoformat()
-            skey = _make_state_key(matched_target["key"], validity_iso)
-            existing = seen.get(skey)
-            if not isinstance(existing, dict) or existing.get("ts", 0) < msg_ts:
-                seen[skey] = {
-                    "fund_key": matched_target["key"],
-                    "fund_name": matched_target["canonical_name"],
-                    "validity_date": validity_iso,
-                    "nav": nav_val,
-                    "ts": msg_ts,
-                }
+            msg_pkt_iso = datetime.fromtimestamp(msg_ts, tz=PKT).date().isoformat()
+            keys_to_sync = [validity_iso]
+            if parsed_dt > datetime.fromtimestamp(msg_ts, tz=PKT).date():
+                keys_to_sync.append(msg_pkt_iso)
+            for k_iso in keys_to_sync:
+                skey = _make_state_key(matched_target["key"], k_iso)
+                existing = seen.get(skey)
+                if not isinstance(existing, dict) or existing.get("ts", 0) < msg_ts:
+                    seen[skey] = {
+                        "fund_key": matched_target["key"],
+                        "fund_name": matched_target["canonical_name"],
+                        "validity_date": validity_iso,
+                        "nav": nav_val,
+                        "ts": msg_ts,
+                    }
     except Exception as exc:
         print(f"  ⚠  MUFAP ntfy history sync skipped: {exc}", file=sys.stderr)
     return seen
@@ -1197,7 +1259,7 @@ def evaluate_fund_updates(
             continue
 
         validity_dt: date | None = row.get("validity_date")
-        if validity_dt != today_pkt:
+        if validity_dt is None or validity_dt < today_pkt or (validity_dt - today_pkt).days > 4:
             continue
 
         nav_val = float(row["nav"])
@@ -1225,8 +1287,9 @@ def evaluate_fund_updates(
             {
                 "target": target,
                 "row": row,
-                "validity_date": today_pkt,
-                "validity_iso": today_iso,
+                "validity_date": validity_dt,
+                "validity_iso": validity_dt.isoformat(),
+                "state_date_iso": today_iso,
                 "update_type": update_type,
                 "baseline_nav": baseline_nav,
                 "checked_pkt": now_pkt,
@@ -1271,7 +1334,8 @@ def format_notification(
     total = total_tracked if total_tracked is not None else len(TARGET_FUNDS)
     lines: list[str] = []
     if updated_count is not None and total > 0:
-        lines.append(f"{updated_count}/{total} funds tracked updated ({pretty_date} PKT)")
+        checked_pretty = checked_pkt.date().strftime("%b %d, %Y")
+        lines.append(f"{updated_count}/{total} funds tracked updated ({checked_pretty} PKT)")
         lines.append("")
 
     lines.extend(
@@ -1443,36 +1507,30 @@ def main(argv: list[str] | None = None) -> None:
 
     source_url = MUFAP_URL
     parsed_rows: list[dict[str, Any]] = []
-    html = ""
     try:
         html = fetch_mufap_html(MUFAP_URL)
         parsed_rows = parse_mufap_html(html)
     except Exception as primary_exc:
         print(f"  ⚠  Primary MUFAP tab=1 fetch blocked/failed: {primary_exc}", file=sys.stderr)
-        if MUFAP_FALLBACK_URL and MUFAP_FALLBACK_URL != MUFAP_URL:
-            try:
-                html = fetch_mufap_html(MUFAP_FALLBACK_URL)
-                source_url = MUFAP_FALLBACK_URL
-                parsed_rows = parse_mufap_html(html)
-            except Exception as fb_exc:
-                print(f"  ⚠  Fallback MUFAP tab=3 fetch failed: {fb_exc}", file=sys.stderr)
 
-    matched_count = sum(
-        1
-        for row in parsed_rows
-        if match_target_fund(
+    matched_keys: set[str] = set()
+    for row in parsed_rows:
+        t = match_target_fund(
             row.get("fund_name", ""),
             amc=row.get("amc", ""),
             fund_id=row.get("fund_id", ""),
         )
-    )
+        if t:
+            matched_keys.add(t["key"])
 
-    if matched_count == 0:
-        print("  ▸ Falling back to Behtari MUFAP-synced official fund feed...")
-        behtari_rows = fetch_behtari_records()
+    missing_targets = [t for t in TARGET_FUNDS if t["key"] not in matched_keys]
+    if missing_targets:
+        print(
+            f"  ▸ Fetching {len(missing_targets)} fund(s) from Behtari MUFAP-synced official feed..."
+        )
+        behtari_rows = fetch_behtari_records(targets=missing_targets)
         if behtari_rows:
-            parsed_rows = behtari_rows
-            source_url = MUFAP_URL
+            parsed_rows.extend(behtari_rows)
 
     print(f"  ▸ Parsed {len(parsed_rows)} fund row(s)")
 
@@ -1524,7 +1582,8 @@ def main(argv: list[str] | None = None) -> None:
         )
         if send_to_ntfy(body, title=title, link=source_url):
             sent += 1
-            skey = _make_state_key(target["key"], alert["validity_iso"])
+            state_iso = alert.get("state_date_iso") or alert["validity_iso"]
+            skey = _make_state_key(target["key"], state_iso)
             seen[skey] = {
                 "fund_key": target["key"],
                 "fund_name": target["canonical_name"],

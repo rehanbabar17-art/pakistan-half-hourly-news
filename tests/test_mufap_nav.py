@@ -339,24 +339,22 @@ class MufapNavWatcherTests(unittest.TestCase):
         self.assertFalse(ok_sun)
         self.assertIn("Sunday", reason_sun)
 
-        # 4 of 5 updated today -> still allowed to keep watching for the 5th fund
+        # Partial updated today -> still allowed to keep watching
         partial_seen = {
-            "islamic_income:2026-12-16": {"nav": 109.8496, "ts": int(time.time())},
-            "islamic_stock:2026-12-16": {"nav": 29.38, "ts": int(time.time())},
-            "daily_dividend:2026-12-16": {"nav": 100.0, "ts": int(time.time())},
-            "cash_management_optimizer:2026-12-16": {"nav": 105.5678, "ts": int(time.time())},
+            f"{f['key']}:2026-12-16": {"nav": 100.0, "ts": int(time.time())}
+            for f in mufap.TARGET_FUNDS[:-1]
         }
         ok_partial, _ = mufap.evaluate_schedule_gate(partial_seen, now_utc=at_6pm)
         self.assertTrue(ok_partial)
 
-        # All 5 updated today -> stop looking for the rest of Dec 16
+        # All tracked updated today -> stop looking for the rest of Dec 16
         full_seen = {
-            **partial_seen,
-            "islamic_energy:2026-12-16": {"nav": 90.0617, "ts": int(time.time())},
+            f"{f['key']}:2026-12-16": {"nav": 100.0, "ts": int(time.time())}
+            for f in mufap.TARGET_FUNDS
         }
         ok_full, reason_full = mufap.evaluate_schedule_gate(full_seen, now_utc=at_6pm)
         self.assertFalse(ok_full)
-        self.assertIn("All 5 funds already updated", reason_full)
+        self.assertIn(f"All {len(mufap.TARGET_FUNDS)} funds already updated", reason_full)
 
         # Next weekday (Thursday Dec 17, 2026 18:00 PKT == 13:00 UTC) -> resumes normally
         next_day_6pm = datetime(2026, 12, 17, 13, 0, tzinfo=timezone.utc)
@@ -396,25 +394,23 @@ class MufapNavWatcherTests(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as tmpdir:
                 cfg_path = Path(tmpdir) / "tracked_funds.json"
-                # Seed with default 5 funds
+                base_count = len(original_funds)
                 mufap.save_tracked_funds(original_funds, funds_file=cfg_path)
-                self.assertEqual(len(mufap.load_tracked_funds(funds_file=cfg_path)), 5)
+                self.assertEqual(len(mufap.load_tracked_funds(funds_file=cfg_path)), base_count)
 
-                # Add a 6th fund
                 added = mufap.add_tracked_fund(
                     "Alhamra Islamic Money Market Fund",
                     user_label="Money Market Fund",
                     funds_file=cfg_path,
                 )
                 self.assertEqual(added["behtari_slug"], "alhamra-islamic-money-market-fund")
-                self.assertEqual(len(mufap.TARGET_FUNDS), 6)
+                self.assertEqual(len(mufap.TARGET_FUNDS), base_count + 1)
 
-                # Match newly added custom fund even if AMC is not MCB
                 custom_added = mufap.add_tracked_fund(
                     "Meezan Rozana Amdani Fund",
                     funds_file=cfg_path,
                 )
-                self.assertEqual(len(mufap.TARGET_FUNDS), 7)
+                self.assertEqual(len(mufap.TARGET_FUNDS), base_count + 2)
                 self.assertIsNotNone(
                     mufap.match_target_fund(
                         "Meezan Rozana Amdani Fund",
@@ -422,7 +418,6 @@ class MufapNavWatcherTests(unittest.TestCase):
                     )
                 )
 
-                # Update fund name & label
                 updated = mufap.update_tracked_fund(
                     added["key"],
                     canonical_name="Alhamra Islamic Money Market Plan",
@@ -432,14 +427,51 @@ class MufapNavWatcherTests(unittest.TestCase):
                 self.assertEqual(updated["canonical_name"], "Alhamra Islamic Money Market Plan")
                 self.assertEqual(updated["user_label"], "ALHMM Plan")
 
-                # Delete both added funds -> back to 5
                 mufap.delete_tracked_fund(updated["key"], funds_file=cfg_path)
                 mufap.delete_tracked_fund(custom_added["key"], funds_file=cfg_path)
                 reloaded = mufap.load_tracked_funds(funds_file=cfg_path)
-                self.assertEqual(len(reloaded), 5)
+                self.assertEqual(len(reloaded), base_count)
         finally:
             mufap.set_target_funds(original_funds)
 
+
+
+    def test_forward_dated_nav_and_hbl_pension_funds_match_cleanly(self):
+        sample_html = (
+            '<script>self.__next_f.push([1,"\"initialFund\":{\"id\":\"c842\",'
+            '\"name\":\"HBL Islamic Pension Fund - Equity Sub-Fund\",\"type\":\"Shariah-Compliant\",'
+            '\"nav\":1212.7948,\"nav_dt\":\"2026-12-17\",'
+            '\"ret\":{\"1d\":-0.0146,\"mtd\":-0.047,\"ytd\":-0.0071}}"])</script>'
+        )
+        esf_target = mufap._TARGET_BY_KEY["hbl_ipf_esf"]
+        esf_rec = mufap.parse_behtari_fund_html(sample_html, esf_target)
+        self.assertIsNotNone(esf_rec)
+        self.assertIn("HBL", esf_rec["amc"])
+        self.assertIsNotNone(
+            mufap.match_target_fund(esf_rec["fund_name"], amc=esf_rec["amc"])
+        )
+
+        # Forward-dated Cash Management Optimizer (2026-12-18 published on 2026-12-17 PKT)
+        cmo_rec = {
+            "fund_id": "",
+            "fund_name": "Alhamra Cash Management Optimizer",
+            "amc": "MCB Investment Management Limited",
+            "category": "Money Market",
+            "nav": 105.6275,
+            "nav_raw": "105.6275",
+            "offer_price": None,
+            "repurchase_price": None,
+            "ytd": "10.66%",
+            "mtd": "10.68%",
+            "one_day": "10.44%",
+            "validity_date": date(2026, 12, 18),
+            "validity_raw": "2026-12-18",
+        }
+        now_utc = datetime(2026, 12, 17, 15, 30, tzinfo=timezone.utc)
+        alerts = mufap.evaluate_fund_updates([esf_rec, cmo_rec], seen={}, now_utc=now_utc)
+        self.assertEqual(len(alerts), 2)
+        keys = {a["target"]["key"] for a in alerts}
+        self.assertEqual(keys, {"hbl_ipf_esf", "cash_management_optimizer"})
 
 if __name__ == "__main__":
     unittest.main()
