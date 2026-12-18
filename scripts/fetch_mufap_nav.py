@@ -91,6 +91,16 @@ FETCH_TIMEOUT = max(4, int(os.getenv("MUFAP_FETCH_TIMEOUT") or "8"))
 BEHTARI_BASE_URL = (
     os.getenv("MUFAP_BEHTARI_BASE_URL") or "https://behtari.com/mutual-funds"
 ).strip().rstrip("/")
+DEFAULT_CC_MONITOR_DISPATCH_URL = (
+    "https://api.github.com/repos/rehanbabar17-art/cc-statement-monitor/"
+    "actions/workflows/statement-monitor.yml/dispatches"
+)
+CC_MONITOR_DISPATCH_URL = (
+    os.getenv("CC_MONITOR_DISPATCH_URL") or DEFAULT_CC_MONITOR_DISPATCH_URL
+).strip()
+CC_MONITOR_DISPATCH_REF = (os.getenv("CC_MONITOR_DISPATCH_REF") or "main").strip()
+CC_MONITOR_DISPATCH_TOKEN = (os.getenv("CC_MONITOR_DISPATCH_TOKEN") or "").strip()
+CC_MONITOR_STATE_PREFIX = "__cc_monitor_dispatched__"
 
 
 # ─── Target MCB / iSave Funds ─────────────────────────────────────────────────
@@ -1575,6 +1585,87 @@ def send_to_ntfy(message: str, title: str, link: str) -> bool:
         return False
 
 
+def _cc_dispatch_marker_key(target_date: date) -> str:
+    return f"{CC_MONITOR_STATE_PREFIX}:{target_date.isoformat()}"
+
+
+def is_cc_monitor_dispatched_for_date(seen: dict[str, Any], target_date: date) -> bool:
+    rec = seen.get(_cc_dispatch_marker_key(target_date))
+    return isinstance(rec, dict) and rec.get("status") in (200, 204)
+
+
+def trigger_cc_statement_monitor(
+    seen: dict[str, Any],
+    target_date: date,
+    *,
+    dispatch_url: str | None = None,
+    dispatch_ref: str | None = None,
+    dispatch_token: str | None = None,
+    state_file: Path = STATE_FILE,
+) -> bool:
+    """Dispatch cc-statement-monitor workflow once per PKT date after all tracked funds update."""
+    date_iso = target_date.isoformat()
+    if is_cc_monitor_dispatched_for_date(seen, target_date):
+        print(f"  ▸ cc-statement-monitor already dispatched for {date_iso} (PKT) — skipping.")
+        return False
+
+    url = (
+        dispatch_url
+        if dispatch_url is not None
+        else (os.getenv("CC_MONITOR_DISPATCH_URL") or CC_MONITOR_DISPATCH_URL)
+    ).strip()
+    ref = (
+        dispatch_ref
+        if dispatch_ref is not None
+        else (os.getenv("CC_MONITOR_DISPATCH_REF") or CC_MONITOR_DISPATCH_REF)
+    ).strip() or "main"
+    token = (
+        dispatch_token
+        if dispatch_token is not None
+        else (os.getenv("CC_MONITOR_DISPATCH_TOKEN") or CC_MONITOR_DISPATCH_TOKEN)
+    ).strip()
+
+    if not url:
+        return False
+    if not token:
+        print(
+            "  ⚠  CC_MONITOR_DISPATCH_TOKEN not set; skipping cc-statement-monitor workflow dispatch.",
+            file=sys.stderr,
+        )
+        return False
+
+    payload = json.dumps({"ref": ref}).encode("utf-8")
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Content-Type": "application/json",
+        "User-Agent": "mufap-nav-watcher",
+    }
+    try:
+        status_code = _http_post_bytes(url, data=payload, headers=headers, timeout=20)
+        if status_code in (200, 204):
+            seen[_cc_dispatch_marker_key(target_date)] = {
+                "ts": int(time.time()),
+                "status": status_code,
+                "url": url,
+                "ref": ref,
+            }
+            save_seen(seen, state_file=state_file)
+            print(
+                f"  ✔ Dispatched cc-statement-monitor workflow ({ref}) for {date_iso} (HTTP {status_code})."
+            )
+            return True
+        print(
+            f"  ⚠  cc-statement-monitor dispatch returned HTTP {status_code}; will retry next run.",
+            file=sys.stderr,
+        )
+        return False
+    except Exception as exc:
+        print(f"  ⚠  cc-statement-monitor dispatch failed: {exc}", file=sys.stderr)
+        return False
+
+
 def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="MUFAP Daily NAV Watcher & Tracked Fund Manager")
     parser.add_argument("--list", action="store_true", help="List currently tracked funds")
@@ -1668,6 +1759,8 @@ def main(argv: list[str] | None = None) -> None:
 
     allowed, gate_reason = evaluate_schedule_gate(seen, now_utc=now_utc, force=force)
     if not allowed:
+        if are_all_funds_updated_for_date(seen, now_pkt.date()):
+            trigger_cc_statement_monitor(seen, now_pkt.date())
         print(f"  ▸ {gate_reason}")
         return
 
@@ -1759,6 +1852,8 @@ def main(argv: list[str] | None = None) -> None:
         print(
             f"\nNo new NAV updates ({cur_updated}/{total_tracked} funds tracked updated for {now_pkt.date().isoformat()}) — done."
         )
+        if are_all_funds_updated_for_date(seen, now_pkt.date()):
+            trigger_cc_statement_monitor(seen, now_pkt.date())
         return
 
     today_iso = now_pkt.date().isoformat()
@@ -1808,6 +1903,7 @@ def main(argv: list[str] | None = None) -> None:
         print(
             f"  ✔ All {total_tracked} funds updated for {now_pkt.date().isoformat()} (PKT) — remaining checks today will stop early."
         )
+        trigger_cc_statement_monitor(seen, now_pkt.date())
 
 
 if __name__ == "__main__":

@@ -246,6 +246,9 @@ jobs:
           MUFAP_NTFY_TOPIC: ${{ secrets.MUFAP_NTFY_TOPIC || 'isave-funds-mcb-38keg3pdqgddr37ijhtt7jyn' }}
           MUFAP_TRACKED_FUNDS_URL: ${{ vars.MUFAP_TRACKED_FUNDS_URL || '' }}
           NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
+          CC_MONITOR_DISPATCH_TOKEN: ${{ secrets.CC_MONITOR_DISPATCH_TOKEN }}
+          CC_MONITOR_DISPATCH_URL: ${{ vars.CC_MONITOR_DISPATCH_URL || 'https://api.github.com/repos/rehanbabar17-art/cc-statement-monitor/actions/workflows/statement-monitor.yml/dispatches' }}
+          CC_MONITOR_DISPATCH_REF: ${{ vars.CC_MONITOR_DISPATCH_REF || 'main' }}
         run: |
           rc=0
           timeout --kill-after=5 180 python scripts/fetch_mufap_nav.py || rc=$?

@@ -550,5 +550,72 @@ class MufapNavWatcherTests(unittest.TestCase):
         self.assertAlmostEqual(div_rows[0]["nav"], 109.95)
         self.assertEqual(div_rows[0]["validity_date"], date(2026, 12, 18))
 
+
+    def test_triggers_cc_statement_monitor_once_per_day_when_all_funds_updated(self):
+        orig_post = mufap._http_post_bytes
+        calls = []
+        status_to_return = {"code": 204}
+
+        def fake_post(url, data, headers=None, timeout=15):
+            calls.append((url, data, headers or {}))
+            return status_to_return["code"]
+
+        try:
+            mufap._http_post_bytes = fake_post
+            with tempfile.TemporaryDirectory() as tmpdir:
+                state_path = Path(tmpdir) / "seen.json"
+                seen = {}
+                today = date(2026, 12, 18)
+
+                # Missing token -> skips cleanly without posting
+                ok_no_tok = mufap.trigger_cc_statement_monitor(
+                    seen, today, dispatch_token="", state_file=state_path
+                )
+                self.assertFalse(ok_no_tok)
+                self.assertEqual(len(calls), 0)
+
+                # HTTP 500 -> does not mark dispatched so next run retries
+                status_to_return["code"] = 500
+                ok_fail = mufap.trigger_cc_statement_monitor(
+                    seen, today, dispatch_token="tok_test", state_file=state_path
+                )
+                self.assertFalse(ok_fail)
+                self.assertFalse(mufap.is_cc_monitor_dispatched_for_date(seen, today))
+
+                # HTTP 204 -> succeeds, persists marker, sends exact Bearer header & JSON ref
+                status_to_return["code"] = 204
+                ok = mufap.trigger_cc_statement_monitor(
+                    seen, today, dispatch_token="tok_test", state_file=state_path
+                )
+                self.assertTrue(ok)
+                self.assertTrue(mufap.is_cc_monitor_dispatched_for_date(seen, today))
+                self.assertIn("cc-statement-monitor/actions/workflows/statement-monitor.yml/dispatches", calls[-1][0])
+                self.assertEqual(calls[-1][2].get("Authorization"), "Bearer tok_test")
+                self.assertEqual(calls[-1][1], b'{"ref": "main"}')
+                self.assertTrue(state_path.exists())
+
+                # Repeat same day -> suppressed
+                count_before = len(calls)
+                ok_repeat = mufap.trigger_cc_statement_monitor(
+                    seen, today, dispatch_token="tok_test", state_file=state_path
+                )
+                self.assertFalse(ok_repeat)
+                self.assertEqual(len(calls), count_before)
+
+                # Next day -> triggers again
+                next_day = date(2026, 12, 21)
+                ok_next = mufap.trigger_cc_statement_monitor(
+                    seen, next_day, dispatch_token="tok_test", state_file=state_path
+                )
+                self.assertTrue(ok_next)
+                self.assertEqual(len(calls), count_before + 1)
+
+                # Ensure dispatch marker does not inflate updated fund count
+                updated_cnt, total_cnt = mufap.count_updated_funds_for_date(seen, today)
+                self.assertEqual(updated_cnt, 0)
+                self.assertEqual(total_cnt, len(mufap.TARGET_FUNDS))
+        finally:
+            mufap._http_post_bytes = orig_post
+
 if __name__ == "__main__":
     unittest.main()
