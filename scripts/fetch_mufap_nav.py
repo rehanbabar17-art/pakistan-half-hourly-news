@@ -62,6 +62,14 @@ MUFAP_FALLBACK_URL = (
     os.getenv("MUFAP_FALLBACK_URL")
     or "https://www.mufap.com.pk/Industry/IndustryStatDaily?tab=3"
 ).strip()
+MCB_FUND_PRICES_URL = (
+    os.getenv("MCB_FUND_PRICES_URL")
+    or "https://www.mcbfunds.com/fund-prices/"
+).strip()
+HBL_FUND_PRICES_URL = (
+    os.getenv("HBL_FUND_PRICES_URL")
+    or "https://www.hblasset.com/fund-prices/"
+).strip()
 DEFAULT_MUFAP_NTFY_TOPIC = "isave-funds-mcb-38keg3pdqgddr37ijhtt7jyn"
 MUFAP_NTFY_TOPIC = (os.getenv("MUFAP_NTFY_TOPIC") or DEFAULT_MUFAP_NTFY_TOPIC).strip()
 NTFY_SERVER = (os.getenv("NTFY_SERVER") or "https://ntfy.sh").strip().rstrip("/")
@@ -655,15 +663,17 @@ def _map_header_indices(header_rows: list[list[str]]) -> dict[str, int]:
             col_map.setdefault("fund", idx)
         elif "category" in hdr:
             col_map.setdefault("category", idx)
-        elif "validity" in hdr or "nav date" in hdr or ("date" in hdr and "inception" not in hdr):
+        elif "validity" in hdr or "nav date" in hdr or "applicable" in hdr or (
+            "date" in hdr and "inception" not in hdr
+        ):
             col_map.setdefault("validity_date", idx)
         elif hdr in ("nav", "nav (rs.)", "nav (pkr)") or (
             "nav" in hdr and "ex-nav" not in hdr and "date" not in hdr
         ):
             col_map.setdefault("nav", idx)
-        elif "offer" in hdr:
+        elif "offer" in hdr or "sale" in hdr:
             col_map.setdefault("offer_price", idx)
-        elif "repurchase" in hdr:
+        elif "repurchase" in hdr or "redemption" in hdr:
             col_map.setdefault("repurchase_price", idx)
         elif hdr in ("ytd", "ytd %", "ytd (%)"):
             col_map.setdefault("ytd", idx)
@@ -675,11 +685,16 @@ def _map_header_indices(header_rows: list[list[str]]) -> dict[str, int]:
     return col_map
 
 
-def parse_mufap_html(html: str) -> list[dict[str, Any]]:
+def parse_mufap_html(
+    html: str,
+    default_amc: str = "",
+    source_label: str = "",
+    source_url: str = "",
+) -> list[dict[str, Any]]:
     """
-    Parse MUFAP IndustryStatDaily HTML into normalized fund NAV row dicts.
-    Works across tab=1 (Performance Summary / Daily Returns) and tab=3 (NAVs & Loads)
-    by resolving <thead> headers dynamically and falling back to cell heuristics.
+    Parse MUFAP IndustryStatDaily or AMC Fund Prices HTML into normalized fund NAV row dicts.
+    Works across MUFAP tab=1/tab=3 as well as HBL and MCB official fund-prices tables
+    by resolving <thead>/<th> headers dynamically and falling back to cell heuristics.
     """
     if not html:
         return []
@@ -718,7 +733,7 @@ def parse_mufap_html(html: str) -> list[dict[str, Any]]:
             if not fund_name:
                 continue
 
-            amc = _cell("amc")
+            amc = _cell("amc") or default_amc
             category = _cell("category")
             offer_raw = _cell("offer_price")
             repurchase_raw = _cell("repurchase_price")
@@ -765,6 +780,8 @@ def parse_mufap_html(html: str) -> list[dict[str, Any]]:
                     "one_day": _cell("one_day"),
                     "validity_date": validity_dt,
                     "validity_raw": validity_raw,
+                    "source_label": source_label,
+                    "source_url": source_url,
                 }
             )
 
@@ -779,7 +796,13 @@ def _looks_like_valid_mufap_html(html: str) -> bool:
     lower = html.lower()
     if "cf-mitigated" in lower or "just a moment..." in lower or "challenge-platform" in lower:
         return False
-    return "funddetail?fundid=" in lower or "fund-block" in lower or "<table" in lower
+    return (
+        "funddetail?fundid=" in lower
+        or "fund-block" in lower
+        or "<table" in lower
+        or "alhamra" in lower
+        or "hbl islamic pension" in lower
+    )
 
 
 def _fetch_via_curl_cffi(url: str) -> str:
@@ -1009,6 +1032,139 @@ def parse_behtari_fund_html(html: str, target: dict[str, Any]) -> dict[str, Any]
             "validity_raw": nav_dt_raw,
         }
     return None
+
+
+def parse_hbl_fund_prices_html(html: str) -> list[dict[str, Any]]:
+    """Parse official HBL Asset Management fund-prices HTML tables."""
+    return parse_mufap_html(
+        html,
+        default_amc="HBL Asset Management Limited",
+        source_label="HBL Asset Management Fund Prices",
+        source_url=HBL_FUND_PRICES_URL,
+    )
+
+
+def fetch_hbl_fund_prices(url: str = HBL_FUND_PRICES_URL) -> list[dict[str, Any]]:
+    """Fetch primary official HBL Asset Management fund prices page."""
+    local_file = (os.getenv("HBL_HTML_FILE") or "").strip()
+    if local_file:
+        html = Path(local_file).read_text(encoding="utf-8", errors="ignore")
+        return parse_hbl_fund_prices_html(html)
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) "
+            "Gecko/20100101 Firefox/133.0"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    try:
+        status, body = _http_get_text(url, headers=headers, timeout=(5, 12))
+        if status == 200 and _looks_like_valid_mufap_html(body):
+            return parse_hbl_fund_prices_html(body)
+    except Exception as exc:
+        print(f"  ▸ HBL primary HTTP fetch note: {exc}")
+
+    try:
+        html = fetch_mufap_html(url)
+        return parse_hbl_fund_prices_html(html)
+    except Exception as exc:
+        print(f"  ⚠  Primary HBL fund-prices fetch failed: {exc}", file=sys.stderr)
+        return []
+
+
+def parse_mcbfunds_html(
+    html: str,
+    targets: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Parse official MCB Funds (iSave) fund-prices HTML tables or structured text blocks."""
+    rows = parse_mufap_html(
+        html,
+        default_amc="MCB Investment Management Limited",
+        source_label="MCB Funds (iSave) Fund Prices",
+        source_url=MCB_FUND_PRICES_URL,
+    )
+    if rows:
+        return rows
+    if not html:
+        return []
+
+    # Fallback text-block extraction if mcbfunds.com renders non-table cards/divs
+    stripped = re.sub(r"<script\b[^>]*>.*?</script>", " ", html, flags=re.I | re.S)
+    stripped = re.sub(r"<style\b[^>]*>.*?</style>", " ", stripped, flags=re.I | re.S)
+    stripped = re.sub(r"</?(?:tr|td|th|div|p|li|br|h[1-6])[^>]*>", "\n", stripped, flags=re.I)
+    stripped = re.sub(r"<[^>]+>", " ", stripped)
+    lines = [" ".join(ln.split()) for ln in stripped.splitlines() if ln.strip()]
+
+    mcb_targets = [
+        t for t in (targets if targets is not None else TARGET_FUNDS)
+        if (t.get("amc_filter") or "").lower() == "mcb"
+    ]
+    extracted: list[dict[str, Any]] = []
+    for target in mcb_targets:
+        aliases = set(target.get("aliases") or ())
+        for idx, ln in enumerate(lines):
+            if _normalize_fund_name(ln) not in aliases:
+                continue
+            window = lines[idx : idx + 8]
+            v_dt = None
+            v_raw = ""
+            nums: list[tuple[float, str]] = []
+            for cell in window[1:]:
+                if v_dt is None:
+                    d_parsed = parse_mufap_date(cell)
+                    if d_parsed is not None:
+                        v_dt = d_parsed
+                        v_raw = cell
+                        continue
+                if "%" not in cell:
+                    f_val = parse_float(cell)
+                    if f_val is not None and f_val > 1.0:
+                        nums.append((f_val, cell))
+            if v_dt is not None and nums:
+                nav_val, nav_raw = nums[-1]
+                extracted.append(
+                    {
+                        "fund_id": target.get("fund_id", ""),
+                        "fund_name": target["canonical_name"],
+                        "amc": "MCB Investment Management Limited",
+                        "category": "",
+                        "nav": nav_val,
+                        "nav_raw": nav_raw,
+                        "offer_price": nums[0][0] if len(nums) >= 2 else None,
+                        "offer_raw": nums[0][1] if len(nums) >= 2 else "",
+                        "repurchase_price": nav_val,
+                        "repurchase_raw": nav_raw,
+                        "ytd": "",
+                        "mtd": "",
+                        "one_day": "",
+                        "validity_date": v_dt,
+                        "validity_raw": v_raw,
+                        "source_label": "MCB Funds (iSave) Fund Prices",
+                        "source_url": MCB_FUND_PRICES_URL,
+                    }
+                )
+            break
+    return extracted
+
+
+def fetch_mcbfunds_prices(
+    url: str = MCB_FUND_PRICES_URL,
+    targets: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch primary official MCB Funds (iSave) fund-prices page."""
+    local_file = (os.getenv("MCB_HTML_FILE") or "").strip()
+    if local_file:
+        html = Path(local_file).read_text(encoding="utf-8", errors="ignore")
+        return parse_mcbfunds_html(html, targets=targets)
+
+    try:
+        html = fetch_mufap_html(url)
+        return parse_mcbfunds_html(html, targets=targets)
+    except Exception as exc:
+        print(f"  ⚠  Primary MCB fund-prices fetch blocked/failed: {exc}", file=sys.stderr)
+        return []
 
 
 def fetch_behtari_records(targets: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -1250,7 +1406,15 @@ def evaluate_fund_updates(
         )
         if not target:
             continue
-        matched_by_key.setdefault(target["key"], {**row, "target": target})
+        key = target["key"]
+        prev = matched_by_key.get(key)
+        if prev is None:
+            matched_by_key[key] = {**row, "target": target}
+        else:
+            prev_dt = prev.get("validity_date")
+            cur_dt = row.get("validity_date")
+            if cur_dt is not None and (prev_dt is None or cur_dt > prev_dt):
+                matched_by_key[key] = {**row, "target": target}
 
     alerts: list[dict[str, Any]] = []
     for target in TARGET_FUNDS:
@@ -1373,14 +1537,16 @@ def format_notification(
     if perf_parts:
         lines.append(f"Returns: {' | '.join(perf_parts)}")
 
+    effective_source = row.get("source_label") or "MUFAP Daily Industry Statistics"
+    effective_link = row.get("source_url") or source_url
     lines.extend(
         [
             f"Validity Date: {pretty_date} (PKT)",
             f"Status: {update_type}",
             f"Checked: {checked_pkt.strftime('%b %d, %Y %I:%M %p PKT')}",
             "",
-            "Source: MUFAP Daily Industry Statistics",
-            f"Link: {source_url}",
+            f"Source: {effective_source}",
+            f"Link: {effective_link}",
         ]
     )
     return title, "\n".join(lines)
@@ -1506,29 +1672,65 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     source_url = MUFAP_URL
+    today_pkt = now_pkt.date()
     parsed_rows: list[dict[str, Any]] = []
-    try:
-        html = fetch_mufap_html(MUFAP_URL)
-        parsed_rows = parse_mufap_html(html)
-    except Exception as primary_exc:
-        print(f"  ⚠  Primary MUFAP tab=1 fetch blocked/failed: {primary_exc}", file=sys.stderr)
 
-    matched_keys: set[str] = set()
-    for row in parsed_rows:
-        t = match_target_fund(
-            row.get("fund_name", ""),
-            amc=row.get("amc", ""),
-            fund_id=row.get("fund_id", ""),
-        )
-        if t:
-            matched_keys.add(t["key"])
+    hbl_targets = [
+        t for t in TARGET_FUNDS
+        if (t.get("amc_filter") or "").lower() == "hbl"
+        or "hbl " in t.get("canonical_name", "").lower()
+    ]
+    mcb_targets = [
+        t for t in TARGET_FUNDS
+        if (t.get("amc_filter") or "").lower() == "mcb"
+        or "alhamra" in t.get("canonical_name", "").lower()
+        or "mcb " in t.get("canonical_name", "").lower()
+    ]
 
-    missing_targets = [t for t in TARGET_FUNDS if t["key"] not in matched_keys]
-    if missing_targets:
+    if hbl_targets:
+        print(f"  ▸ Checking primary HBL fund prices ({HBL_FUND_PRICES_URL})...")
+        hbl_rows = fetch_hbl_fund_prices(HBL_FUND_PRICES_URL)
+        if hbl_rows:
+            parsed_rows.extend(hbl_rows)
+
+    if mcb_targets:
+        print(f"  ▸ Checking primary MCB / iSave fund prices ({MCB_FUND_PRICES_URL})...")
+        mcb_rows = fetch_mcbfunds_prices(MCB_FUND_PRICES_URL, targets=mcb_targets)
+        if mcb_rows:
+            parsed_rows.extend(mcb_rows)
+
+    def _stale_or_missing_targets(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        latest_by_key: dict[str, date] = {}
+        for row in rows:
+            t = match_target_fund(
+                row.get("fund_name", ""),
+                amc=row.get("amc", ""),
+                fund_id=row.get("fund_id", ""),
+            )
+            if t and row.get("validity_date") is not None:
+                prev_d = latest_by_key.get(t["key"])
+                if prev_d is None or row["validity_date"] > prev_d:
+                    latest_by_key[t["key"]] = row["validity_date"]
+        return [
+            t for t in TARGET_FUNDS
+            if t["key"] not in latest_by_key or latest_by_key[t["key"]] < today_pkt
+        ]
+
+    need_refresh = _stale_or_missing_targets(parsed_rows)
+    if need_refresh:
+        try:
+            print(f"  ▸ Checking MUFAP secondary feed for {len(need_refresh)} remaining fund(s)...")
+            html = fetch_mufap_html(MUFAP_URL)
+            parsed_rows.extend(parse_mufap_html(html))
+        except Exception as mufap_exc:
+            print(f"  ⚠  Secondary MUFAP tab=1 fetch blocked/failed: {mufap_exc}", file=sys.stderr)
+
+    need_refresh = _stale_or_missing_targets(parsed_rows)
+    if need_refresh:
         print(
-            f"  ▸ Fetching {len(missing_targets)} fund(s) from Behtari MUFAP-synced official feed..."
+            f"  ▸ Fetching {len(need_refresh)} missing/older fund(s) from Behtari MUFAP-synced fallback..."
         )
-        behtari_rows = fetch_behtari_records(targets=missing_targets)
+        behtari_rows = fetch_behtari_records(targets=need_refresh)
         if behtari_rows:
             parsed_rows.extend(behtari_rows)
 
@@ -1580,7 +1782,8 @@ def main(argv: list[str] | None = None) -> None:
             updated_count=projected_updated_count,
             total_tracked=total_tracked,
         )
-        if send_to_ntfy(body, title=title, link=source_url):
+        alert_link = row.get("source_url") or source_url
+        if send_to_ntfy(body, title=title, link=alert_link):
             sent += 1
             state_iso = alert.get("state_date_iso") or alert["validity_iso"]
             skey = _make_state_key(target["key"], state_iso)

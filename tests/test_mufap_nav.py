@@ -473,5 +473,82 @@ class MufapNavWatcherTests(unittest.TestCase):
         keys = {a["target"]["key"] for a in alerts}
         self.assertEqual(keys, {"hbl_ipf_esf", "cash_management_optimizer"})
 
+
+    def test_parses_hbl_official_fund_prices_and_prefers_newer_date(self):
+        hbl_html = """
+        <table>
+          <tbody>
+            <tr><th colspan="4">Pension Funds</th></tr>
+            <tr class="th-secondary">
+              <th>Fund Name</th><th>Offer (Rs.)</th><th>Redemption (Rs.)</th><th>Date Applicable</th>
+            </tr>
+            <tr>
+              <td>HBL Islamic Pension Fund Equity Sub Fund</td>
+              <td>1,265.4831</td><td>1,217.1910</td><td>December 18, 2026</td>
+            </tr>
+            <tr>
+              <td>HBL Islamic Pension Fund Debt Sub Fund</td>
+              <td>372.0142</td><td>357.8178</td><td>December 18, 2026</td>
+            </tr>
+            <tr>
+              <td>HBL Islamic Pension Fund Money Market Sub Fund</td>
+              <td>353.0612</td><td>339.5880</td><td>December 18, 2026</td>
+            </tr>
+          </tbody>
+        </table>
+        """
+        rows = mufap.parse_hbl_fund_prices_html(hbl_html)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["validity_date"], date(2026, 12, 18))
+        self.assertAlmostEqual(rows[0]["nav"], 1217.1910)
+        self.assertEqual(rows[0]["source_url"], "https://www.hblasset.com/fund-prices/")
+
+        # Simulate stale Dec 17 Behtari row arriving alongside fresh Dec 18 HBL primary row
+        stale_behtari = {
+            **rows[0],
+            "nav": 1212.7948,
+            "validity_date": date(2026, 12, 17),
+            "source_url": "https://behtari.com/mutual-funds/hbl-islamic-pension-fund-equity-sub-fund",
+        }
+        now_utc = datetime(2026, 12, 18, 15, 0, tzinfo=timezone.utc)
+        alerts = mufap.evaluate_fund_updates([stale_behtari, *rows], seen={}, now_utc=now_utc)
+        self.assertEqual(len(alerts), 3)
+        esf_alert = next(a for a in alerts if a["target"]["key"] == "hbl_ipf_esf")
+        self.assertAlmostEqual(esf_alert["row"]["nav"], 1217.1910)
+        _, body = mufap.format_notification(esf_alert, updated_count=4, total_tracked=8)
+        self.assertIn("Source: HBL Asset Management Fund Prices", body)
+        self.assertIn("Link: https://www.hblasset.com/fund-prices/", body)
+
+    def test_parses_mcbfunds_official_table_and_text_cards(self):
+        mcb_table_html = """
+        <table>
+          <thead>
+            <tr><th>Fund Name</th><th>Offer (Rs.)</th><th>Redemption (Rs.)</th><th>Applicable Date</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Alhamra Islamic Stock Fund</td><td>30.2000</td><td>29.5500</td><td>December 18, 2026</td></tr>
+          </tbody>
+        </table>
+        """
+        rows = mufap.parse_mcbfunds_html(mcb_table_html)
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(rows[0]["nav"], 29.55)
+        self.assertEqual(rows[0]["validity_date"], date(2026, 12, 18))
+        self.assertEqual(rows[0]["source_url"], "https://www.mcbfunds.com/fund-prices/")
+
+        mcb_div_html = """
+        <div class="fund-card">
+          <h3>Alhamra Islamic Income Fund</h3>
+          <div>December 18, 2026</div>
+          <div>111.5000</div>
+          <div>109.9500</div>
+        </div>
+        """
+        div_rows = mufap.parse_mcbfunds_html(mcb_div_html)
+        self.assertEqual(len(div_rows), 1)
+        self.assertEqual(div_rows[0]["fund_name"], "Alhamra Islamic Income Fund")
+        self.assertAlmostEqual(div_rows[0]["nav"], 109.95)
+        self.assertEqual(div_rows[0]["validity_date"], date(2026, 12, 18))
+
 if __name__ == "__main__":
     unittest.main()
