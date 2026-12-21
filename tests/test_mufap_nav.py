@@ -630,6 +630,7 @@ class MufapNavWatcherTests(unittest.TestCase):
             alerts, updated_count=len(alerts), total_tracked=len(mufap.TARGET_FUNDS)
         )
         self.assertIn(f"{len(alerts)}/{len(mufap.TARGET_FUNDS)} Funds Updated", title)
+        title.encode("latin-1")  # HTTP header encoding safety
         self.assertTrue(
             body.startswith(f"{len(alerts)}/{len(mufap.TARGET_FUNDS)} funds tracked updated (Dec 16, 2026 PKT)")
         )

@@ -1616,7 +1616,7 @@ def format_batch_notification(
     total = total_tracked if total_tracked is not None else len(TARGET_FUNDS)
     upd = updated_count if updated_count is not None else len(alerts)
 
-    title = f"{upd}/{total} Funds Updated ({len(alerts)} New) — {checked_pretty}"
+    title = f"{upd}/{total} Funds Updated ({len(alerts)} New) - {checked_pretty}"
     if len(title) > 120:
         title = title[:117].rstrip() + "..."
 
@@ -1668,8 +1668,11 @@ def send_to_ntfy(message: str, title: str, link: str) -> bool:
     if not link or not link.startswith(("http://", "https://")):
         return False
     url = f"{NTFY_SERVER}/{MUFAP_NTFY_TOPIC}"
+    safe_title = (
+        title.replace("\u2014", "-").replace("\u2013", "-").encode("latin-1", "ignore").decode("latin-1")[:120]
+    )
     headers = {
-        "Title": title[:120],
+        "Title": safe_title,
         "Click": link,
         "Tags": "chart_with_upwards_trend,money_with_wings",
         "Priority": "default",
