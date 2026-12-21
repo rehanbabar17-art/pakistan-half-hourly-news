@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import json
+import os
 import time
 import unittest
 
@@ -616,6 +618,51 @@ class MufapNavWatcherTests(unittest.TestCase):
                 self.assertEqual(total_cnt, len(mufap.TARGET_FUNDS))
         finally:
             mufap._http_post_bytes = orig_post
+
+
+    def test_batch_notification_combines_multiple_funds_into_single_message_and_syncs_back(self):
+        rows = mufap.parse_mufap_html(SAMPLE_TAB1_HTML)
+        now_utc = datetime(2026, 12, 16, 14, 30, tzinfo=timezone.utc)
+        alerts = mufap.evaluate_fund_updates(rows, seen={}, now_utc=now_utc)
+        self.assertGreaterEqual(len(alerts), 2)
+
+        title, body, click_link = mufap.format_batch_notification(
+            alerts, updated_count=len(alerts), total_tracked=len(mufap.TARGET_FUNDS)
+        )
+        self.assertIn(f"{len(alerts)}/{len(mufap.TARGET_FUNDS)} Funds Updated", title)
+        self.assertTrue(
+            body.startswith(f"{len(alerts)}/{len(mufap.TARGET_FUNDS)} funds tracked updated (Dec 16, 2026 PKT)")
+        )
+        for alert in alerts:
+            self.assertIn(f"• {alert['target']['canonical_name']}: Rs. ", body)
+            self.assertIn("[Dec 16, 2026]", body)
+        self.assertTrue(click_link.startswith("https://"))
+
+        # Verify _sync_seen_from_ntfy parses ALL funds back out of the single digest message
+        orig_get = mufap._http_get_text
+        orig_test_mode = os.environ.get("MUFAP_TEST_MODE")
+        try:
+            os.environ["MUFAP_TEST_MODE"] = "0"
+            ev = json.dumps(
+                {
+                    "event": "message",
+                    "time": int(now_utc.timestamp()),
+                    "title": title,
+                    "message": body,
+                }
+            )
+            mufap._http_get_text = lambda url, headers=None, timeout=15: (200, ev)
+            synced = mufap._sync_seen_from_ntfy({})
+            for alert in alerts:
+                skey = mufap._make_state_key(alert["target"]["key"], "2026-12-16")
+                self.assertIn(skey, synced, f"Missing {skey} after syncing batch digest")
+                self.assertAlmostEqual(synced[skey]["nav"], float(alert["row"]["nav"]), places=4)
+        finally:
+            mufap._http_get_text = orig_get
+            if orig_test_mode is None:
+                os.environ.pop("MUFAP_TEST_MODE", None)
+            else:
+                os.environ["MUFAP_TEST_MODE"] = orig_test_mode
 
 if __name__ == "__main__":
     unittest.main()

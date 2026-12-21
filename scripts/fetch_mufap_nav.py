@@ -1246,6 +1246,47 @@ def _sync_seen_from_ntfy(seen: dict[str, Any]) -> dict[str, Any]:
             msg_ts = int(item.get("time") or time.time())
             combined = f"{title}\n{msg}"
 
+            msg_pkt_date = datetime.fromtimestamp(msg_ts, tz=PKT).date()
+            msg_pkt_iso = msg_pkt_date.isoformat()
+
+            def _record_synced(target_obj: dict[str, Any], parsed_dt: date, nav_val: float) -> None:
+                validity_iso = parsed_dt.isoformat()
+                keys_to_sync = [validity_iso]
+                if parsed_dt > msg_pkt_date:
+                    keys_to_sync.append(msg_pkt_iso)
+                for k_iso in keys_to_sync:
+                    skey = _make_state_key(target_obj["key"], k_iso)
+                    existing = seen.get(skey)
+                    if not isinstance(existing, dict) or existing.get("ts", 0) < msg_ts:
+                        seen[skey] = {
+                            "fund_key": target_obj["key"],
+                            "fund_name": target_obj["canonical_name"],
+                            "validity_date": validity_iso,
+                            "nav": nav_val,
+                            "ts": msg_ts,
+                        }
+
+            # Format 1: Batched digest bullets ("• <Name>: Rs. 109.9869 (...) [Dec 21, 2026]")
+            bullet_hits = 0
+            for bm in re.finditer(
+                r"^\s*[•*-]\s*(.+?):\s*(?:Rs\.?|PKR)?\s*([0-9,]+(?:\.\d+)?)[^\n]*?\[([^\]]+)\]",
+                msg,
+                re.MULTILINE | re.IGNORECASE,
+            ):
+                raw_name, raw_nav, raw_dt = bm.group(1).strip(), bm.group(2), bm.group(3).strip()
+                parsed_dt = parse_mufap_date(raw_dt)
+                nav_val = parse_float(raw_nav)
+                if parsed_dt is None or nav_val is None or nav_val <= 0:
+                    continue
+                matched_target = match_target_fund(raw_name)
+                if matched_target:
+                    _record_synced(matched_target, parsed_dt, nav_val)
+                    bullet_hits += 1
+
+            if bullet_hits > 0:
+                continue
+
+            # Format 2: Legacy single-fund notification message
             matched_target = None
             combined_lower = combined.lower()
             for target in TARGET_FUNDS:
@@ -1272,22 +1313,7 @@ def _sync_seen_from_ntfy(seen: dict[str, Any]) -> dict[str, Any]:
             if nav_val is None:
                 continue
 
-            validity_iso = parsed_dt.isoformat()
-            msg_pkt_iso = datetime.fromtimestamp(msg_ts, tz=PKT).date().isoformat()
-            keys_to_sync = [validity_iso]
-            if parsed_dt > datetime.fromtimestamp(msg_ts, tz=PKT).date():
-                keys_to_sync.append(msg_pkt_iso)
-            for k_iso in keys_to_sync:
-                skey = _make_state_key(matched_target["key"], k_iso)
-                existing = seen.get(skey)
-                if not isinstance(existing, dict) or existing.get("ts", 0) < msg_ts:
-                    seen[skey] = {
-                        "fund_key": matched_target["key"],
-                        "fund_name": matched_target["canonical_name"],
-                        "validity_date": validity_iso,
-                        "nav": nav_val,
-                        "ts": msg_ts,
-                    }
+            _record_synced(matched_target, parsed_dt, nav_val)
     except Exception as exc:
         print(f"  ⚠  MUFAP ntfy history sync skipped: {exc}", file=sys.stderr)
     return seen
@@ -1560,6 +1586,82 @@ def format_notification(
         ]
     )
     return title, "\n".join(lines)
+
+
+def format_batch_notification(
+    alerts: list[dict[str, Any]],
+    source_url: str = MUFAP_URL,
+    updated_count: int | None = None,
+    total_tracked: int | None = None,
+) -> tuple[str, str, str]:
+    """
+    Format one or more fund alerts from a single run into ONE ntfy message.
+    Returns `(title, body, click_link)`.
+    """
+    if not alerts:
+        raise ValueError("alerts must not be empty")
+
+    if len(alerts) == 1:
+        title, body = format_notification(
+            alerts[0],
+            source_url=source_url,
+            updated_count=updated_count,
+            total_tracked=total_tracked,
+        )
+        click_link = alerts[0]["row"].get("source_url") or source_url
+        return title, body, click_link
+
+    checked_pkt: datetime = alerts[0]["checked_pkt"]
+    checked_pretty = checked_pkt.date().strftime("%b %d, %Y")
+    total = total_tracked if total_tracked is not None else len(TARGET_FUNDS)
+    upd = updated_count if updated_count is not None else len(alerts)
+
+    title = f"{upd}/{total} Funds Updated ({len(alerts)} New) — {checked_pretty}"
+    if len(title) > 120:
+        title = title[:117].rstrip() + "..."
+
+    lines: list[str] = [f"{upd}/{total} funds tracked updated ({checked_pretty} PKT)", ""]
+    sources: list[str] = []
+    source_links: list[str] = []
+
+    for alert in alerts:
+        target = alert["target"]
+        row = alert["row"]
+        validity_dt: date = alert["validity_date"]
+        nav_val = float(row["nav"])
+        nav_str = format_nav_value(nav_val, row.get("nav_raw", ""))
+        pretty_date = validity_dt.strftime("%b %d, %Y")
+
+        change_txt = ""
+        baseline = alert.get("baseline_nav")
+        if isinstance(baseline, (int, float)) and baseline > 0:
+            diff = nav_val - float(baseline)
+            pct = (diff / float(baseline)) * 100.0
+            if abs(diff) > 1e-6:
+                change_txt = f" ({diff:+.4f} / {pct:+.2f}%)"
+
+        rev_tag = " [UPDATED]" if alert.get("update_type") == "UPDATED TODAY NAV" else ""
+        lines.append(
+            f"• {target['canonical_name']}: Rs. {nav_str}{change_txt} [{pretty_date}]{rev_tag}"
+        )
+
+        src_label = row.get("source_label") or "MUFAP Daily Industry Statistics"
+        if src_label not in sources:
+            sources.append(src_label)
+        src_link = row.get("source_url") or source_url
+        if src_link and src_link not in source_links:
+            source_links.append(src_link)
+
+    click_link = source_links[0] if source_links else source_url
+    lines.extend(
+        [
+            "",
+            f"Checked: {checked_pkt.strftime('%b %d, %Y %I:%M %p PKT')}",
+            f"Sources: {', '.join(sources)}",
+            f"Link: {click_link}",
+        ]
+    )
+    return title, "\n".join(lines), click_link
 
 
 def send_to_ntfy(message: str, title: str, link: str) -> bool:
@@ -1868,18 +1970,18 @@ def main(argv: list[str] | None = None) -> None:
     total_tracked = len(TARGET_FUNDS)
 
     sent = 0
-    for alert in alerts:
-        target = alert["target"]
-        row = alert["row"]
-        title, body = format_notification(
-            alert,
-            source_url=source_url,
-            updated_count=projected_updated_count,
-            total_tracked=total_tracked,
-        )
-        alert_link = row.get("source_url") or source_url
-        if send_to_ntfy(body, title=title, link=alert_link):
-            sent += 1
+    title, body, alert_link = format_batch_notification(
+        alerts,
+        source_url=source_url,
+        updated_count=projected_updated_count,
+        total_tracked=total_tracked,
+    )
+    if send_to_ntfy(body, title=title, link=alert_link):
+        sent = 1
+        now_ts = int(time.time())
+        for alert in alerts:
+            target = alert["target"]
+            row = alert["row"]
             state_iso = alert.get("state_date_iso") or alert["validity_iso"]
             skey = _make_state_key(target["key"], state_iso)
             seen[skey] = {
@@ -1888,16 +1990,17 @@ def main(argv: list[str] | None = None) -> None:
                 "validity_date": alert["validity_iso"],
                 "nav": float(row["nav"]),
                 "offer_price": row.get("offer_price"),
-                "ts": int(time.time()),
+                "ts": now_ts,
             }
-            save_seen(seen)
-            print(f"  ✔ Sent: {title}")
-        else:
-            print(f"  ⚠  Failed to send notification for {target['canonical_name']}", file=sys.stderr)
+        save_seen(seen)
+        print(f"  ✔ Sent digest ({len(alerts)} fund(s)): {title}")
+    else:
+        print("  ⚠  Failed to send combined MUFAP NAV digest notification", file=sys.stderr)
 
     final_updated, total_tracked = count_updated_funds_for_date(seen, now_pkt.date())
     print(
-        f"\n  ✔ Sent {sent} MUFAP NAV alert(s) ({final_updated}/{total_tracked} funds tracked updated) to ntfy topic: {MUFAP_NTFY_TOPIC}"
+        f"\n  ✔ Sent {sent} combined notification covering {len(alerts)} fund update(s) "
+        f"({final_updated}/{total_tracked} funds tracked updated) to ntfy topic: {MUFAP_NTFY_TOPIC}"
     )
     if are_all_funds_updated_for_date(seen, now_pkt.date()):
         print(
