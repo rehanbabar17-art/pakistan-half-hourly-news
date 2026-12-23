@@ -1504,6 +1504,7 @@ def format_notification(
     source_url: str = MUFAP_URL,
     updated_count: int | None = None,
     total_tracked: int | None = None,
+    pending_names: list[str] | None = None,
 ) -> tuple[str, str]:
     """Return `(title, body)` for ntfy notification with leading X/total tracked summary."""
     target = alert["target"]
@@ -1579,8 +1580,20 @@ def format_notification(
         [
             f"Validity Date: {pretty_date} (PKT)",
             f"Status: {update_type}",
-            f"Checked: {checked_pkt.strftime('%b %d, %Y %I:%M %p PKT')}",
+        ]
+    )
+    if pending_names is not None:
+        lines.append("")
+        if pending_names:
+            lines.append(f"Pending ({len(pending_names)}):")
+            for pname in pending_names:
+                lines.append(f"◦ {pname}")
+        else:
+            lines.append("Pending: None (all tracked funds updated)")
+    lines.extend(
+        [
             "",
+            f"Checked: {checked_pkt.strftime('%b %d, %Y %I:%M %p PKT')}",
             f"Source: {effective_source}",
             f"Link: {effective_link}",
         ]
@@ -1593,6 +1606,7 @@ def format_batch_notification(
     source_url: str = MUFAP_URL,
     updated_count: int | None = None,
     total_tracked: int | None = None,
+    pending_names: list[str] | None = None,
 ) -> tuple[str, str, str]:
     """
     Format one or more fund alerts from a single run into ONE ntfy message.
@@ -1607,6 +1621,7 @@ def format_batch_notification(
             source_url=source_url,
             updated_count=updated_count,
             total_tracked=total_tracked,
+            pending_names=pending_names,
         )
         click_link = alerts[0]["row"].get("source_url") or source_url
         return title, body, click_link
@@ -1653,6 +1668,14 @@ def format_batch_notification(
             source_links.append(src_link)
 
     click_link = source_links[0] if source_links else source_url
+    if pending_names is not None:
+        lines.append("")
+        if pending_names:
+            lines.append(f"Pending ({len(pending_names)}):")
+            for pname in pending_names:
+                lines.append(f"◦ {pname}")
+        else:
+            lines.append("Pending: None (all tracked funds updated)")
     lines.extend(
         [
             "",
@@ -1970,6 +1993,9 @@ def main(argv: list[str] | None = None) -> None:
     }
     projected_updated_keys = already_updated_keys | {a["target"]["key"] for a in alerts}
     projected_updated_count = len(projected_updated_keys)
+    pending_names = [
+        t["canonical_name"] for t in TARGET_FUNDS if t["key"] not in projected_updated_keys
+    ]
     total_tracked = len(TARGET_FUNDS)
 
     sent = 0
@@ -1978,6 +2004,7 @@ def main(argv: list[str] | None = None) -> None:
         source_url=source_url,
         updated_count=projected_updated_count,
         total_tracked=total_tracked,
+        pending_names=pending_names,
     )
     if send_to_ntfy(body, title=title, link=alert_link):
         sent = 1

@@ -665,5 +665,70 @@ class MufapNavWatcherTests(unittest.TestCase):
             else:
                 os.environ["MUFAP_TEST_MODE"] = orig_test_mode
 
+
+    def test_pending_fund_names_listed_in_single_and_batch_notifications_without_sync_pollution(self):
+        rows = mufap.parse_mufap_html(SAMPLE_TAB1_HTML)
+        now_utc = datetime(2026, 12, 16, 14, 30, tzinfo=timezone.utc)
+        alerts = mufap.evaluate_fund_updates(rows, seen={}, now_utc=now_utc)
+        updated_keys = {a["target"]["key"] for a in alerts}
+        pending = [t["canonical_name"] for t in mufap.TARGET_FUNDS if t["key"] not in updated_keys]
+        self.assertTrue(len(pending) >= 1)
+
+        # Single-fund notification includes pending list
+        _, single_body = mufap.format_notification(
+            alerts[0],
+            updated_count=1,
+            total_tracked=len(mufap.TARGET_FUNDS),
+            pending_names=pending,
+        )
+        self.assertIn(f"Pending ({len(pending)}):", single_body)
+        for pname in pending:
+            self.assertIn(f"◦ {pname}", single_body)
+
+        # Batch notification includes pending list
+        title, batch_body, _ = mufap.format_batch_notification(
+            alerts,
+            updated_count=len(alerts),
+            total_tracked=len(mufap.TARGET_FUNDS),
+            pending_names=pending,
+        )
+        self.assertIn(f"Pending ({len(pending)}):", batch_body)
+        for pname in pending:
+            self.assertIn(f"◦ {pname}", batch_body)
+
+        # Empty pending list shows None message
+        _, done_body, _ = mufap.format_batch_notification(
+            alerts,
+            updated_count=len(mufap.TARGET_FUNDS),
+            total_tracked=len(mufap.TARGET_FUNDS),
+            pending_names=[],
+        )
+        self.assertIn("Pending: None (all tracked funds updated)", done_body)
+
+        # Verify _sync_seen_from_ntfy does NOT record pending funds as updated
+        orig_get = mufap._http_get_text
+        orig_test_mode = os.environ.get("MUFAP_TEST_MODE")
+        try:
+            os.environ["MUFAP_TEST_MODE"] = "0"
+            ev = json.dumps(
+                {
+                    "event": "message",
+                    "time": int(now_utc.timestamp()),
+                    "title": title,
+                    "message": batch_body,
+                }
+            )
+            mufap._http_get_text = lambda url, headers=None, timeout=15: (200, ev)
+            synced = mufap._sync_seen_from_ntfy({})
+            for target in mufap.TARGET_FUNDS:
+                if target["key"] not in updated_keys:
+                    self.assertNotIn(mufap._make_state_key(target["key"], "2026-12-16"), synced)
+        finally:
+            mufap._http_get_text = orig_get
+            if orig_test_mode is None:
+                os.environ.pop("MUFAP_TEST_MODE", None)
+            else:
+                os.environ["MUFAP_TEST_MODE"] = orig_test_mode
+
 if __name__ == "__main__":
     unittest.main()
