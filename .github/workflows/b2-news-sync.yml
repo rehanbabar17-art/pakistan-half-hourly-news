@@ -1,0 +1,167 @@
+name: Backblaze B2 News Sync & 72h Retention
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync-b2-retention:
+    runs-on: ubuntu-latest
+    env:
+      B2_BUCKET: ${{ secrets.B2_BUCKET }}
+      B2_ENDPOINT: ${{ secrets.B2_ENDPOINT }}
+      B2_REGION: ${{ secrets.B2_REGION }}
+      B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+      B2_KEY_NAME: ${{ secrets.B2_KEY_NAME }}
+      B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+      B2_PREFIX: ${{ secrets.B2_PREFIX }}
+    steps:
+      - name: Check required Backblaze B2 secrets
+        run: |
+          if [ -z "$B2_BUCKET" ] || [ -z "$B2_ENDPOINT" ] || [ -z "$B2_KEY_ID" ] || [ -z "$B2_APPLICATION_KEY" ]; then
+            echo "Missing required B2_* GitHub Actions secrets. Add B2_BUCKET, B2_ENDPOINT, B2_KEY_ID, B2_KEY_NAME, and B2_APPLICATION_KEY in Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Sync Backblaze B2 72h retention & 500 MB monitor
+        run: |
+          node - <<'EOF'
+          const crypto = require('crypto');
+
+          const bucket = process.env.B2_BUCKET;
+          const endpoint = new URL(process.env.B2_ENDPOINT);
+          const region = (process.env.B2_REGION || 'us-east-005').trim() || 'us-east-005';
+          const accessKeyId = process.env.B2_KEY_ID;
+          const secretAccessKey = process.env.B2_APPLICATION_KEY;
+          const prefix = ((process.env.B2_PREFIX || 'news-dispatcher').trim() || 'news-dispatcher').replace(/^\/+|\/+$/g, '');
+          const retentionMs = 72 * 60 * 60 * 1000;
+
+          const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
+          const hmac = (key, data) => crypto.createHmac('sha256', key).update(data).digest();
+          const encodePath = (p) => p.split('/').map(encodeURIComponent).join('/');
+
+          async function b2Fetch(method, objectPath, query = '', body = '') {
+            const now = new Date();
+            const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+            const dateStamp = amzDate.slice(0, 8);
+            const canonicalUri = objectPath ? `/${encodePath(bucket)}/${encodePath(objectPath)}` : `/${encodePath(bucket)}`;
+            const payloadHash = sha256Hex(body);
+            const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
+            const canonicalHeaders = `host:${endpoint.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
+            const canonicalRequest = [method, canonicalUri, query, canonicalHeaders, signedHeaders, payloadHash].join('\n');
+            const scope = `${dateStamp}/${region}/s3/aws4_request`;
+            const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalRequest)].join('\n');
+            const kDate = hmac('AWS4' + secretAccessKey, dateStamp);
+            const kRegion = hmac(kDate, region);
+            const kService = hmac(kRegion, 's3');
+            const kSigning = hmac(kService, 'aws4_request');
+            const signature = crypto.createHmac('sha256', kSigning).update(stringToSign).digest('hex');
+            const auth = `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+            const url = `${endpoint.origin}${canonicalUri}${query ? '?' + query : ''}`;
+
+            return fetch(url, {
+              method,
+              headers: {
+                Host: endpoint.host,
+                'x-amz-date': amzDate,
+                'x-amz-content-sha256': payloadHash,
+                Authorization: auth,
+                ...(body ? { 'Content-Type': 'application/json' } : {}),
+              },
+              body: method === 'PUT' ? body : undefined,
+            });
+          }
+
+          async function getJson(file) {
+            const res = await b2Fetch('GET', `${prefix}/${file}`);
+            if (res.status === 404) return null;
+            if (!res.ok) throw new Error(`GET ${file} failed: HTTP ${res.status}`);
+            return res.json();
+          }
+
+          async function putJson(file, data) {
+            const res = await b2Fetch('PUT', `${prefix}/${file}`, '', JSON.stringify(data, null, 2));
+            if (!res.ok) throw new Error(`PUT ${file} failed: HTTP ${res.status}`);
+          }
+
+          async function main() {
+            const cutoff = Date.now() - retentionMs;
+
+            const db = await getJson('db.json');
+            if (db) {
+              console.log(`Read ${prefix}/db.json OK: feeds=${(db.rssFeeds || []).length}, stories=${(db.storyMemory || []).length}, logs=${(db.logHistory || []).length}`);
+              const beforeStories = (db.storyMemory || []).length;
+              const beforeHashes = (db.sentHashes || []).length;
+              const beforeLogs = (db.logHistory || []).length;
+              db.storyMemory = (db.storyMemory || []).filter((s) => Date.parse(s.timestamp || '') > cutoff);
+              db.sentHashes = (db.sentHashes || []).filter((h) => Date.parse(h.sentAt || '') > cutoff);
+              db.logHistory = (db.logHistory || []).filter((l) => Date.parse(l.timestamp || '') > cutoff);
+              if (
+                db.storyMemory.length !== beforeStories ||
+                db.sentHashes.length !== beforeHashes ||
+                db.logHistory.length !== beforeLogs
+              ) {
+                await putJson('db.json', db);
+                console.log('Pruned expired entries from news-dispatcher/db.json');
+              }
+            } else {
+              console.log(`${prefix}/db.json not found yet`);
+            }
+
+            const custom = await getJson('custom-news.json');
+            if (custom) {
+              console.log(`Read ${prefix}/custom-news.json OK: rules=${(custom.rules || []).length}, history=${(custom.history || []).length}`);
+              const beforeHistory = (custom.history || []).length;
+              custom.history = (custom.history || []).filter((h) => Date.parse(h.timestamp || '') > cutoff);
+              if (custom.history.length !== beforeHistory) {
+                await putJson('custom-news.json', custom);
+                console.log('Pruned expired history from news-dispatcher/custom-news.json');
+              }
+            } else {
+              console.log(`${prefix}/custom-news.json not found yet`);
+            }
+
+            const listRes = await b2Fetch('GET', '', 'list-type=2');
+            if (!listRes.ok) {
+              throw new Error(`ListObjectsV2 failed: HTTP ${listRes.status}`);
+            }
+            if (listRes.ok) {
+              const xml = await listRes.text();
+              let totalBytes = 0;
+              let totalObjects = 0;
+              for (const m of xml.matchAll(/<Size>(\d+)<\/Size>/g)) {
+                totalObjects++;
+                totalBytes += Number(m[1]) || 0;
+              }
+              const thresholdMb = (db && db.storageAlertThresholdMb) || 500;
+              console.log(`B2 bucket=${bucket} objects=${totalObjects} totalBytes=${totalBytes} thresholdMb=${thresholdMb}`);
+              if (totalBytes >= thresholdMb * 1024 * 1024 && db && db.ntfyTopic) {
+                const ntfyServer = (db.ntfyServer || 'https://ntfy.sh').replace(/\/+$/, '');
+                const usedMb = (totalBytes / (1024 * 1024)).toFixed(2);
+                await fetch(`${ntfyServer}/${db.ntfyTopic}`, {
+                  method: 'POST',
+                  headers: {
+                    Title: `Backblaze B2 Storage Alert: ${usedMb} MB / ${thresholdMb} MB`,
+                    Priority: '5',
+                    Tags: 'warning,floppy_disk',
+                  },
+                  body: `Backblaze B2 bucket "${bucket}" reached ${usedMb} MB (Alert threshold: ${thresholdMb} MB).`,
+                });
+              }
+            }
+          }
+
+          main().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF
