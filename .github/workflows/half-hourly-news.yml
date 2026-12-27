@@ -13,6 +13,15 @@ permissions:
   contents: read
   actions: write
 
+env:
+  B2_BUCKET: ${{ secrets.B2_BUCKET }}
+  B2_ENDPOINT: ${{ secrets.B2_ENDPOINT }}
+  B2_REGION: ${{ secrets.B2_REGION }}
+  B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+  B2_KEY_NAME: ${{ secrets.B2_KEY_NAME }}
+  B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+  B2_PREFIX: ${{ secrets.B2_PREFIX }}
+
 jobs:
   fetch-and-notify:
     runs-on: ubuntu-latest
@@ -27,13 +36,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh api --method PUT "/repos/${{ github.repository }}/actions/workflows/half-hourly-news.yml/enable" || true
 
-      - name: Restore seen-state
-        uses: actions/cache/restore@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          path: seen_articles.json
-          key: seen-state-${{ github.run_number }}
-          restore-keys: seen-state-
-        continue-on-error: true
+          node-version: '20'
+
+      - name: Restore seen-state from Backblaze B2
+        run: node scripts/b2_sync.mjs download-state seen_articles seen_articles.json
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -51,8 +60,6 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
         run: |
-          # Outer hard watchdog: even if the python process itself freezes
-          # (uninterruptible sleep), a separate `timeout` process kills it.
           rc=0
           timeout --kill-after=5 210 python scripts/fetch_news.py || rc=$?
           echo "fetch script exit code: $rc"
@@ -62,12 +69,11 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Save seen-state
-        uses: actions/cache/save@v4
-        with:
-          path: seen_articles.json
-          key: seen-state-${{ github.run_number }}
+      - name: Save seen-state & fetched stories to Backblaze B2
         if: always()
+        run: |
+          node scripts/b2_sync.mjs upload-state seen_articles seen_articles.json
+          node scripts/b2_sync.mjs sync-news-to-db seen_articles.json
 
   fetch-f1-news:
     name: Formula 1 News Module
@@ -77,13 +83,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Restore F1 seen-state
-        uses: actions/cache/restore@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          path: seen_f1_articles.json
-          key: seen-f1-state-${{ github.run_number }}
-          restore-keys: seen-f1-state-
-        continue-on-error: true
+          node-version: '20'
+
+      - name: Restore F1 seen-state from Backblaze B2
+        run: node scripts/b2_sync.mjs download-state seen_f1_articles seen_f1_articles.json
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -110,12 +116,9 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Save F1 seen-state
-        uses: actions/cache/save@v4
-        with:
-          path: seen_f1_articles.json
-          key: seen-f1-state-${{ github.run_number }}
+      - name: Save F1 seen-state to Backblaze B2
         if: always()
+        run: node scripts/b2_sync.mjs upload-state seen_f1_articles seen_f1_articles.json
 
   fetch-war-noir-telegram:
     name: Telegram @war_noir Module
@@ -125,13 +128,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Restore Telegram seen-state
-        uses: actions/cache/restore@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          path: seen_telegram_war_noir.json
-          key: seen-tg-warnoir-${{ github.run_number }}
-          restore-keys: seen-tg-warnoir-
-        continue-on-error: true
+          node-version: '20'
+
+      - name: Restore Telegram seen-state from Backblaze B2
+        run: node scripts/b2_sync.mjs download-state seen_telegram_war_noir seen_telegram_war_noir.json
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -159,12 +162,9 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Save Telegram seen-state
-        uses: actions/cache/save@v4
-        with:
-          path: seen_telegram_war_noir.json
-          key: seen-tg-warnoir-${{ github.run_number }}
+      - name: Save Telegram seen-state to Backblaze B2
         if: always()
+        run: node scripts/b2_sync.mjs upload-state seen_telegram_war_noir seen_telegram_war_noir.json
 
   fetch-acled-twitter:
     name: ACLED Twitter Module
@@ -174,13 +174,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Restore ACLED seen-state
-        uses: actions/cache/restore@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          path: seen_acled_articles.json
-          key: seen-acled-${{ github.run_number }}
-          restore-keys: seen-acled-
-        continue-on-error: true
+          node-version: '20'
+
+      - name: Restore ACLED seen-state from Backblaze B2
+        run: node scripts/b2_sync.mjs download-state seen_acled_articles seen_acled_articles.json
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -207,12 +207,9 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Save ACLED seen-state
-        uses: actions/cache/save@v4
-        with:
-          path: seen_acled_articles.json
-          key: seen-acled-${{ github.run_number }}
+      - name: Save ACLED seen-state to Backblaze B2
         if: always()
+        run: node scripts/b2_sync.mjs upload-state seen_acled_articles seen_acled_articles.json
 
   fetch-mufap-nav:
     name: MCB / iSave MUFAP Daily NAV Watcher
@@ -222,13 +219,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Restore MUFAP NAV seen-state
-        uses: actions/cache/restore@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          path: seen_mufap_nav.json
-          key: seen-mufap-nav-${{ github.run_number }}
-          restore-keys: seen-mufap-nav-
-        continue-on-error: true
+          node-version: '20'
+
+      - name: Restore MUFAP NAV seen-state from Backblaze B2
+        run: node scripts/b2_sync.mjs download-state seen_mufap_nav seen_mufap_nav.json
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -259,10 +256,6 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Save MUFAP NAV seen-state
-        uses: actions/cache/save@v4
-        with:
-          path: seen_mufap_nav.json
-          key: seen-mufap-nav-${{ github.run_number }}
+      - name: Save MUFAP NAV seen-state to Backblaze B2
         if: always()
-
+        run: node scripts/b2_sync.mjs upload-state seen_mufap_nav seen_mufap_nav.json
