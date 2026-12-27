@@ -23,9 +23,10 @@ env:
   B2_PREFIX: ${{ secrets.B2_PREFIX }}
 
 jobs:
-  fetch-and-notify:
+  run-all-monitors:
+    name: Fetch All Modules (Single B2 Read & Write)
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -41,21 +42,23 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Restore seen-state from Backblaze B2
-        run: node scripts/b2_sync.mjs download-state seen_articles seen_articles.json
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt "curl_cffi>=0.7.0"
 
-      - name: Test duplicate detection
-        run: python -m unittest discover -s tests -v
+      - name: Run unit tests
+        run: |
+          python -m unittest discover -s tests -v
 
-      - name: Fetch news & send to ntfy
+      - name: Pull single Backblaze B2 state file (1 GET)
+        run: node scripts/b2_sync.mjs pull-all
+
+      - name: Fetch Pakistan news & send to ntfy
+        continue-on-error: true
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
@@ -69,40 +72,8 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Save seen-state & fetched stories to Backblaze B2
-        if: always()
-        run: |
-          node scripts/b2_sync.mjs upload-state seen_articles seen_articles.json
-          node scripts/b2_sync.mjs sync-news-to-db seen_articles.json
-
-  fetch-f1-news:
-    name: Formula 1 News Module
-    runs-on: ubuntu-latest
-    timeout-minutes: 6
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Restore F1 seen-state from Backblaze B2
-        run: node scripts/b2_sync.mjs download-state seen_f1_articles seen_f1_articles.json
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Test F1 duplicate detection & filtering
-        run: python -m unittest tests/test_f1_dedup.py -v
-
       - name: Fetch Formula 1 news & send to ntfy
+        continue-on-error: true
         env:
           F1_NTFY_TOPIC: ${{ secrets.F1_NTFY_TOPIC || 'f1-race-alerts-7q4m9x2k8v6p' }}
           NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
@@ -116,38 +87,8 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Save F1 seen-state to Backblaze B2
-        if: always()
-        run: node scripts/b2_sync.mjs upload-state seen_f1_articles seen_f1_articles.json
-
-  fetch-war-noir-telegram:
-    name: Telegram @war_noir Module
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Restore Telegram seen-state from Backblaze B2
-        run: node scripts/b2_sync.mjs download-state seen_telegram_war_noir seen_telegram_war_noir.json
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Test Telegram @war_noir parser & dedup
-        run: python -m unittest tests/test_telegram_war_noir.py -v
-
-      - name: Fetch @war_noir posts & send to ntfy
+      - name: Fetch @war_noir Telegram posts & send to ntfy
+        continue-on-error: true
         env:
           TELEGRAM_CHANNEL: war_noir
           TELEGRAM_NTFY_TOPIC: ${{ secrets.TELEGRAM_NTFY_TOPIC || 'IncidentUpdatesWarX7B9N2V4C8Z1M5' }}
@@ -162,38 +103,8 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Save Telegram seen-state to Backblaze B2
-        if: always()
-        run: node scripts/b2_sync.mjs upload-state seen_telegram_war_noir seen_telegram_war_noir.json
-
-  fetch-acled-twitter:
-    name: ACLED Twitter Module
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Restore ACLED seen-state from Backblaze B2
-        run: node scripts/b2_sync.mjs download-state seen_acled_articles seen_acled_articles.json
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Test ACLED parser & dedup
-        run: python -m unittest tests/test_acled.py -v
-
       - name: Fetch @ACLEDINFO posts & send to ntfy
+        continue-on-error: true
         env:
           ACLED_NTFY_TOPIC: ${{ secrets.ACLED_NTFY_TOPIC || 'IncidentUpdatesWarX7B9N2V4C8Z1M5' }}
           NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
@@ -207,38 +118,8 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Save ACLED seen-state to Backblaze B2
-        if: always()
-        run: node scripts/b2_sync.mjs upload-state seen_acled_articles seen_acled_articles.json
-
-  fetch-mufap-nav:
-    name: MCB / iSave MUFAP Daily NAV Watcher
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Restore MUFAP NAV seen-state from Backblaze B2
-        run: node scripts/b2_sync.mjs download-state seen_mufap_nav seen_mufap_nav.json
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt "curl_cffi>=0.7.0"
-
-      - name: Test MUFAP NAV parser, dedup & schedule gate
-        run: python -m unittest tests/test_mufap_nav.py -v
-
       - name: Check MUFAP NAV updates & send to ntfy
+        continue-on-error: true
         env:
           MUFAP_NTFY_TOPIC: ${{ secrets.MUFAP_NTFY_TOPIC || 'isave-funds-mcb-38keg3pdqgddr37ijhtt7jyn' }}
           MUFAP_TRACKED_FUNDS_URL: ${{ vars.MUFAP_TRACKED_FUNDS_URL || '' }}
@@ -256,6 +137,12 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Save MUFAP NAV seen-state to Backblaze B2
+      - name: Check custom keyword news rules (0 B2 calls)
+        continue-on-error: true
+        env:
+          NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
+        run: node scripts/b2_sync.mjs check-custom-news-local
+
+      - name: Push single Backblaze B2 state file (at most 1 PUT)
         if: always()
-        run: node scripts/b2_sync.mjs upload-state seen_mufap_nav seen_mufap_nav.json
+        run: node scripts/b2_sync.mjs push-all

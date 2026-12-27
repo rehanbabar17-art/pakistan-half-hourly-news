@@ -5,6 +5,16 @@ import path from 'node:path';
 const RETENTION_MS = 72 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TOPIC_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const SNAPSHOT_FILE = process.env.B2_SNAPSHOT_FILE || '/tmp/b2_db_snapshot.json';
+const SNAPSHOT_HASH_FILE = `${SNAPSHOT_FILE}.sha256`;
+
+const STATE_FILES = [
+  { key: 'seen_articles', file: 'seen_articles.json' },
+  { key: 'seen_f1_articles', file: 'seen_f1_articles.json' },
+  { key: 'seen_telegram_war_noir', file: 'seen_telegram_war_noir.json' },
+  { key: 'seen_acled_articles', file: 'seen_acled_articles.json' },
+  { key: 'seen_mufap_nav', file: 'seen_mufap_nav.json' },
+];
 
 function getConfig() {
   const bucket = (process.env.B2_BUCKET || '').trim();
@@ -32,25 +42,15 @@ const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex
 const hmac = (key, data) => crypto.createHmac('sha256', key).update(data).digest();
 const encodePath = (p) => p.split('/').map(encodeURIComponent).join('/');
 
-function encodeQuery(params) {
-  return Object.keys(params)
-    .sort()
-    .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(params[k])}`)
-    .join('&');
-}
-
-async function b2Fetch(cfg, method, objectPath, queryParams = {}, body = '') {
+async function b2Fetch(cfg, method, objectPath, body = '') {
   const now = new Date();
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
   const dateStamp = amzDate.slice(0, 8);
-  const canonicalUri = objectPath
-    ? `/${encodePath(cfg.bucket)}/${encodePath(objectPath)}`
-    : `/${encodePath(cfg.bucket)}`;
-  const canonicalQuery = encodeQuery(queryParams);
+  const canonicalUri = `/${encodePath(cfg.bucket)}/${encodePath(objectPath)}`;
   const payloadHash = sha256Hex(body);
   const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
   const canonicalHeaders = `host:${cfg.endpoint.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
-  const canonicalRequest = [method, canonicalUri, canonicalQuery, canonicalHeaders, signedHeaders, payloadHash].join('\n');
+  const canonicalRequest = [method, canonicalUri, '', canonicalHeaders, signedHeaders, payloadHash].join('\n');
   const scope = `${dateStamp}/${cfg.region}/s3/aws4_request`;
   const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalRequest)].join('\n');
   const kDate = hmac('AWS4' + cfg.secretAccessKey, dateStamp);
@@ -59,7 +59,7 @@ async function b2Fetch(cfg, method, objectPath, queryParams = {}, body = '') {
   const kSigning = hmac(kService, 'aws4_request');
   const signature = crypto.createHmac('sha256', kSigning).update(stringToSign).digest('hex');
   const auth = `AWS4-HMAC-SHA256 Credential=${cfg.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
-  const url = `${cfg.endpoint.origin}${canonicalUri}${canonicalQuery ? '?' + canonicalQuery : ''}`;
+  const url = `${cfg.endpoint.origin}${canonicalUri}`;
 
   return fetch(url, {
     method,
@@ -74,25 +74,8 @@ async function b2Fetch(cfg, method, objectPath, queryParams = {}, body = '') {
   });
 }
 
-function resolveKey(cfg, relPath) {
-  const clean = relPath.replace(/^\/+/, '');
-  return cfg.prefix ? `${cfg.prefix}/${clean}` : clean;
-}
-
-async function getJson(cfg, relPath) {
-  const res = await b2Fetch(cfg, 'GET', resolveKey(cfg, relPath));
-  if (res.status === 404) return null;
-  if (!res.ok) throw new Error(`B2 GET ${relPath} failed: HTTP ${res.status}`);
-  const text = await res.text();
-  if (!text.trim()) return null;
-  return JSON.parse(text);
-}
-
-async function putJson(cfg, relPath, data) {
-  const body = JSON.stringify(data, null, 2);
-  const res = await b2Fetch(cfg, 'PUT', resolveKey(cfg, relPath), {}, body);
-  if (!res.ok) throw new Error(`B2 PUT ${relPath} failed: HTTP ${res.status}`);
-  return Buffer.byteLength(body, 'utf8');
+function dbObjectKey(cfg) {
+  return cfg.prefix ? `${cfg.prefix}/db.json` : 'db.json';
 }
 
 function decodeXmlEntities(str) {
@@ -155,196 +138,72 @@ function sanitizeHeader(val) {
   return String(val || '').replace(/[\r\n]+/g, ' ').replace(/[^\x20-\x7E]/g, '').trim().slice(0, 120);
 }
 
-async function cmdDownloadState(cfg, stateName, localPath) {
-  if (!stateName || !localPath) {
-    throw new Error('Usage: download-state <stateName> <localPath>');
-  }
-  const rel = `github-state/${stateName}.json`;
-  const data = await getJson(cfg, rel);
-  if (data === null) {
-    console.log(`B2 ${resolveKey(cfg, rel)} not found yet (starting fresh).`);
+// 1 SINGLE B2 GET per workflow run
+async function cmdPullAll(cfg) {
+  const key = dbObjectKey(cfg);
+  const res = await b2Fetch(cfg, 'GET', key);
+  if (res.status === 404) {
+    const empty = {
+      storyMemory: [],
+      sentHashes: [],
+      logHistory: [],
+      customNews: { ntfyTopic: 'CustomAlertsRehanUrgentCheck', rules: [], history: [] },
+      githubState: {},
+    };
+    const body = JSON.stringify(empty, null, 2);
+    fs.writeFileSync(SNAPSHOT_FILE, body, 'utf8');
+    fs.writeFileSync(SNAPSHOT_HASH_FILE, '', 'utf8');
+    console.log(`B2 GET ${key}: 404 (initialized empty snapshot locally).`);
     return;
   }
-  const dir = path.dirname(localPath);
-  if (dir && dir !== '.') fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(localPath, JSON.stringify(data, null, 2), 'utf8');
-  const count = Array.isArray(data) ? data.length : (data && typeof data === 'object' ? Object.keys(data).length : 1);
-  console.log(`Downloaded B2 ${resolveKey(cfg, rel)} -> ${localPath} (${count} entries).`);
+  if (!res.ok) {
+    throw new Error(`B2 GET ${key} failed: HTTP ${res.status}`);
+  }
+  const text = await res.text();
+  const db = text.trim() ? JSON.parse(text) : {};
+  if (!db.githubState || typeof db.githubState !== 'object') {
+    db.githubState = {};
+  }
+  const serialized = JSON.stringify(db, null, 2);
+  fs.writeFileSync(SNAPSHOT_FILE, serialized, 'utf8');
+  fs.writeFileSync(SNAPSHOT_HASH_FILE, sha256Hex(serialized), 'utf8');
+
+  let extracted = 0;
+  for (const { key: stateKey, file } of STATE_FILES) {
+    const data = db.githubState[stateKey];
+    if (data !== undefined && data !== null) {
+      fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf8');
+      extracted++;
+    }
+  }
+  console.log(
+    `B2 GET ${key} OK (1 read): stories=${(db.storyMemory || []).length}, logs=${(db.logHistory || []).length}, customRules=${(db.customNews?.rules || []).length}, extractedStates=${extracted}.`
+  );
 }
 
-async function cmdUploadState(cfg, stateName, localPath) {
-  if (!stateName || !localPath) {
-    throw new Error('Usage: upload-state <stateName> <localPath>');
-  }
-  if (!fs.existsSync(localPath)) {
-    console.log(`Local state file ${localPath} not present; skipping upload.`);
+// 0 B2 calls — evaluates custom keyword rules locally against the snapshot
+async function cmdCheckCustomNewsLocal() {
+  if (!fs.existsSync(SNAPSHOT_FILE)) {
+    console.log('No snapshot file found; skipping custom news check.');
     return;
   }
-  const raw = fs.readFileSync(localPath, 'utf8').trim();
-  if (!raw) {
-    console.log(`Local state file ${localPath} is empty; skipping upload.`);
-    return;
-  }
-  const parsed = JSON.parse(raw);
-  const rel = `github-state/${stateName}.json`;
-  const bytes = await putJson(cfg, rel, parsed);
-  const count = Array.isArray(parsed) ? parsed.length : (parsed && typeof parsed === 'object' ? Object.keys(parsed).length : 1);
-  console.log(`Uploaded ${localPath} -> B2 ${resolveKey(cfg, rel)} (${count} entries, ${bytes} bytes).`);
-}
-
-async function cmdSyncNewsToDb(cfg, seenPath) {
-  if (!seenPath || !fs.existsSync(seenPath)) {
-    console.log(`No ${seenPath} file found; skipping db.json news sync.`);
-    return;
-  }
-  const seen = JSON.parse(fs.readFileSync(seenPath, 'utf8'));
-  if (!seen || typeof seen !== 'object') {
-    console.log('seen_articles.json has unexpected shape; skipping db.json news sync.');
-    return;
-  }
-
-  const cutoff = Date.now() - RETENTION_MS;
-  const db = (await getJson(cfg, 'db.json')) || {};
-  const storyMemory = Array.isArray(db.storyMemory) ? db.storyMemory.filter((s) => Date.parse(s?.timestamp || '') > cutoff) : [];
-  const sentHashes = Array.isArray(db.sentHashes) ? db.sentHashes.filter((h) => Date.parse(h?.sentAt || '') > cutoff) : [];
-  const logHistory = Array.isArray(db.logHistory) ? db.logHistory.filter((l) => Date.parse(l?.timestamp || '') > cutoff) : [];
-
-  const storyIds = new Set(storyMemory.map((s) => s.storyId));
-  const hashSet = new Set(sentHashes.map((h) => h.hash));
-  const logUrlSet = new Set(logHistory.filter((l) => l.status === 'sent').map((l) => l.url));
-
-  let addedStories = 0;
-  let addedHashes = 0;
-  let addedLogs = 0;
-
-  for (const [key, rec] of Object.entries(seen)) {
-    if (!rec || typeof rec !== 'object') continue;
-    const rawTs = Number(rec.ts) || 0;
-    const tsMs = rawTs > 1e12 ? rawTs : rawTs * 1000;
-    if (!tsMs || tsMs <= cutoff) continue;
-
-    const headline = String(rec.original_headline || rec.canonical_headline || '').trim();
-    const url = String(rec.url || (Array.isArray(rec.urls) ? rec.urls[0] : '') || '').trim();
-    if (!headline || !url) continue;
-
-    const storyId = String(rec.story_id || key);
-    const urlHash = sha256Hex(url);
-    const isoTs = new Date(tsMs).toISOString();
-    const sourceName = String(rec.source || 'GitHub News Fetcher');
-
-    if (!storyIds.has(storyId)) {
-      storyIds.add(storyId);
-      storyMemory.push({
-        storyId,
-        urlHash,
-        originalHeadline: headline,
-        canonicalHeadline: String(rec.canonical_headline || headline),
-        eventFingerprint: String(rec.event_fingerprint || ''),
-        canonicalSummary: String(rec.canonical_summary || ''),
-        entities: rec.entities && typeof rec.entities === 'object' ? rec.entities : { people: [], institutions: [], parties: [], locations: [] },
-        keyFacts: rec.key_facts && typeof rec.key_facts === 'object' ? rec.key_facts : {},
-        embedding: Array.isArray(rec.embedding) ? rec.embedding : [],
-        sourceName,
-        sourceUrl: url,
-        timestamp: isoTs,
-        storyType: rec.story_type || 'NEW STORY',
-        updateCount: 0,
-      });
-      addedStories++;
-    }
-
-    if (!hashSet.has(urlHash)) {
-      hashSet.add(urlHash);
-      sentHashes.push({
-        hash: urlHash,
-        title: headline,
-        url,
-        feedName: sourceName,
-        sentAt: isoTs,
-      });
-      addedHashes++;
-    }
-
-    if (!logUrlSet.has(url)) {
-      logUrlSet.add(url);
-      logHistory.push({
-        timestamp: isoTs,
-        title: headline,
-        url,
-        feedName: sourceName,
-        status: 'sent',
-        storyType: rec.story_type || 'NEW STORY',
-        eventFingerprint: String(rec.event_fingerprint || ''),
-        matchedStoryId: storyId,
-        reason: 'Fetched by GitHub Actions Pakistan news monitor and synced to Backblaze B2',
-      });
-      addedLogs++;
-    }
-  }
-
-  // Sort chronologically and keep bounded sizes matching server.ts
-  storyMemory.sort((a, b) => Date.parse(a.timestamp || '') - Date.parse(b.timestamp || ''));
-  sentHashes.sort((a, b) => Date.parse(a.sentAt || '') - Date.parse(b.sentAt || ''));
-  logHistory.sort((a, b) => Date.parse(a.timestamp || '') - Date.parse(b.timestamp || ''));
-
-  const prunedOrChanged =
-    addedStories > 0 ||
-    addedHashes > 0 ||
-    addedLogs > 0 ||
-    storyMemory.length !== (db.storyMemory || []).length ||
-    sentHashes.length !== (db.sentHashes || []).length ||
-    logHistory.length !== (db.logHistory || []).length;
-
-  if (!prunedOrChanged) {
-    console.log(`B2 ${resolveKey(cfg, 'db.json')} already up to date (stories=${storyMemory.length}, hashes=${sentHashes.length}, logs=${logHistory.length}).`);
-    return;
-  }
-
-  // Re-read fresh db.json right before writing to preserve concurrent dashboard edits
-  const latestDb = (await getJson(cfg, 'db.json')) || {};
-  const mergedStories = new Map((Array.isArray(latestDb.storyMemory) ? latestDb.storyMemory : []).filter((s) => Date.parse(s?.timestamp || '') > cutoff).map((s) => [s.storyId, s]));
-  for (const s of storyMemory) {
-    if (!mergedStories.has(s.storyId)) mergedStories.set(s.storyId, s);
-  }
-  const mergedHashes = new Map((Array.isArray(latestDb.sentHashes) ? latestDb.sentHashes : []).filter((h) => Date.parse(h?.sentAt || '') > cutoff).map((h) => [h.hash, h]));
-  for (const h of sentHashes) {
-    if (!mergedHashes.has(h.hash)) mergedHashes.set(h.hash, h);
-  }
-  const mergedLogs = Array.isArray(latestDb.logHistory) ? latestDb.logHistory.filter((l) => Date.parse(l?.timestamp || '') > cutoff) : [];
-  const mergedLogKeys = new Set(mergedLogs.map((l) => `${l.status}:${l.url}`));
-  for (const l of logHistory) {
-    const k = `${l.status}:${l.url}`;
-    if (!mergedLogKeys.has(k)) {
-      mergedLogKeys.add(k);
-      mergedLogs.push(l);
-    }
-  }
-
-  latestDb.storyMemory = Array.from(mergedStories.values()).sort((a, b) => Date.parse(a.timestamp || '') - Date.parse(b.timestamp || ''));
-  latestDb.sentHashes = Array.from(mergedHashes.values()).sort((a, b) => Date.parse(a.sentAt || '') - Date.parse(b.sentAt || '')).slice(-300);
-  latestDb.logHistory = mergedLogs.sort((a, b) => Date.parse(a.timestamp || '') - Date.parse(b.timestamp || '')).slice(-400);
-
-  const bytes = await putJson(cfg, 'db.json', latestDb);
-  console.log(`Synced B2 ${resolveKey(cfg, 'db.json')}: +${addedStories} stories, +${addedHashes} hashes, +${addedLogs} logs (totals: ${latestDb.storyMemory.length}/${latestDb.sentHashes.length}/${latestDb.logHistory.length}, ${bytes} bytes).`);
-}
-
-async function cmdSyncCustomNews(cfg) {
-  const custom = await getJson(cfg, 'custom-news.json');
-  if (!custom || !Array.isArray(custom.rules) || custom.rules.length === 0) {
-    console.log(`No active custom keyword rules in B2 ${resolveKey(cfg, 'custom-news.json')}.`);
-    return;
-  }
-  const activeRules = custom.rules.filter((r) => r && r.active !== false && String(r.query || '').trim());
+  const db = JSON.parse(fs.readFileSync(SNAPSHOT_FILE, 'utf8'));
+  const custom = db.customNews && typeof db.customNews === 'object'
+    ? db.customNews
+    : { ntfyTopic: 'CustomAlertsRehanUrgentCheck', rules: [], history: [] };
+  const rules = Array.isArray(custom.rules) ? custom.rules : [];
+  const activeRules = rules.filter((r) => r && r.active !== false && String(r.query || '').trim());
   if (activeRules.length === 0) {
-    console.log('All custom keyword rules are paused; skipping checks.');
+    console.log('No active custom keyword rules in snapshot (0 B2 calls).');
     return;
   }
 
-  const db = (await getJson(cfg, 'db.json')) || {};
   const ntfyServer = String(process.env.NTFY_SERVER || db.ntfyServer || 'https://ntfy.sh').replace(/\/+$/, '');
   const cutoff = Date.now() - RETENTION_MS;
-
-  const seenRaw = (await getJson(cfg, 'github-state/seen_custom_news.json')) || {};
+  const githubState = db.githubState && typeof db.githubState === 'object' ? db.githubState : {};
+  const seenRaw = githubState.seen_custom_news && typeof githubState.seen_custom_news === 'object'
+    ? githubState.seen_custom_news
+    : {};
   const seen = {};
   for (const [k, ts] of Object.entries(seenRaw)) {
     if (Number(ts) > cutoff) seen[k] = Number(ts);
@@ -419,131 +278,193 @@ async function cmdSyncCustomNews(cfg) {
     }
   }
 
-  await putJson(cfg, 'github-state/seen_custom_news.json', seen);
+  githubState.seen_custom_news = seen;
+  db.githubState = githubState;
+  custom.history = [...newHistoryEntries, ...(Array.isArray(custom.history) ? custom.history : [])]
+    .filter((h) => Date.parse(h?.timestamp || '') > cutoff)
+    .slice(0, 400);
+  db.customNews = custom;
+  fs.writeFileSync(SNAPSHOT_FILE, JSON.stringify(db, null, 2), 'utf8');
+  console.log(`Checked ${activeRules.length} custom keyword rules locally: alertsSent=${alertsSent}, newHistory=${newHistoryEntries.length} (0 B2 calls).`);
+}
 
-  if (newHistoryEntries.length > 0) {
-    // Re-read latest custom-news.json so dashboard rule edits are NEVER overwritten
-    const latestCustom = (await getJson(cfg, 'custom-news.json')) || { ntfyTopic: custom.ntfyTopic, rules: [], history: [] };
-    const existingHistory = Array.isArray(latestCustom.history) ? latestCustom.history : [];
-    latestCustom.history = [...newHistoryEntries, ...existingHistory]
-      .filter((h) => Date.parse(h?.timestamp || '') > cutoff)
-      .slice(0, 400);
-    await putJson(cfg, 'custom-news.json', latestCustom);
+function mergeSeenArticlesIntoDb(db, seen, cutoff) {
+  if (!seen || typeof seen !== 'object') return 0;
+  const storyMemory = Array.isArray(db.storyMemory) ? db.storyMemory.filter((s) => Date.parse(s?.timestamp || '') > cutoff) : [];
+  const sentHashes = Array.isArray(db.sentHashes) ? db.sentHashes.filter((h) => Date.parse(h?.sentAt || '') > cutoff) : [];
+  const logHistory = Array.isArray(db.logHistory) ? db.logHistory.filter((l) => Date.parse(l?.timestamp || '') > cutoff) : [];
+
+  const storyIds = new Set(storyMemory.map((s) => s.storyId));
+  const hashSet = new Set(sentHashes.map((h) => h.hash));
+  const logUrlSet = new Set(logHistory.filter((l) => l.status === 'sent').map((l) => l.url));
+
+  let added = 0;
+  for (const [key, rec] of Object.entries(seen)) {
+    if (!rec || typeof rec !== 'object') continue;
+    const rawTs = Number(rec.ts) || 0;
+    const tsMs = rawTs > 1e12 ? rawTs : rawTs * 1000;
+    if (!tsMs || tsMs <= cutoff) continue;
+
+    const headline = String(rec.original_headline || rec.canonical_headline || '').trim();
+    const url = String(rec.url || (Array.isArray(rec.urls) ? rec.urls[0] : '') || '').trim();
+    if (!headline || !url) continue;
+
+    const storyId = String(rec.story_id || key);
+    const urlHash = sha256Hex(url);
+    const isoTs = new Date(tsMs).toISOString();
+    const sourceName = String(rec.source || 'GitHub News Fetcher');
+
+    if (!storyIds.has(storyId)) {
+      storyIds.add(storyId);
+      storyMemory.push({
+        storyId,
+        urlHash,
+        originalHeadline: headline,
+        canonicalHeadline: String(rec.canonical_headline || headline),
+        eventFingerprint: String(rec.event_fingerprint || ''),
+        canonicalSummary: String(rec.canonical_summary || ''),
+        entities: rec.entities && typeof rec.entities === 'object' ? rec.entities : { people: [], institutions: [], parties: [], locations: [] },
+        keyFacts: rec.key_facts && typeof rec.key_facts === 'object' ? rec.key_facts : {},
+        embedding: Array.isArray(rec.embedding) ? rec.embedding : [],
+        sourceName,
+        sourceUrl: url,
+        timestamp: isoTs,
+        storyType: rec.story_type || 'NEW STORY',
+        updateCount: 0,
+      });
+      added++;
+    }
+
+    if (!hashSet.has(urlHash)) {
+      hashSet.add(urlHash);
+      sentHashes.push({
+        hash: urlHash,
+        title: headline,
+        url,
+        feedName: sourceName,
+        sentAt: isoTs,
+      });
+    }
+
+    if (!logUrlSet.has(url)) {
+      logUrlSet.add(url);
+      logHistory.push({
+        timestamp: isoTs,
+        title: headline,
+        url,
+        feedName: sourceName,
+        status: 'sent',
+        storyType: rec.story_type || 'NEW STORY',
+        eventFingerprint: String(rec.event_fingerprint || ''),
+        matchedStoryId: storyId,
+        reason: 'Fetched by GitHub Actions Pakistan news monitor and synced to Backblaze B2',
+      });
+    }
   }
 
-  console.log(`Checked ${activeRules.length} custom keyword rules: alertsSent=${alertsSent}, newHistory=${newHistoryEntries.length}.`);
+  db.storyMemory = storyMemory.sort((a, b) => Date.parse(a.timestamp || '') - Date.parse(b.timestamp || ''));
+  db.sentHashes = sentHashes.sort((a, b) => Date.parse(a.sentAt || '') - Date.parse(b.sentAt || '')).slice(-300);
+  db.logHistory = logHistory.sort((a, b) => Date.parse(a.timestamp || '') - Date.parse(b.timestamp || '')).slice(-400);
+  return added;
 }
 
-async function listAllObjects(cfg) {
-  let token = '';
-  let totalBytes = 0;
-  let totalObjects = 0;
-  do {
-    const query = { 'list-type': '2' };
-    if (token) query['continuation-token'] = token;
-    const res = await b2Fetch(cfg, 'GET', '', query);
-    if (!res.ok) throw new Error(`B2 ListObjectsV2 failed: HTTP ${res.status}`);
-    const xml = await res.text();
-    for (const m of xml.matchAll(/<Size>(\d+)<\/Size>/g)) {
-      totalObjects++;
-      totalBytes += Number(m[1]) || 0;
-    }
-    const truncated = /<IsTruncated>true<\/IsTruncated>/i.test(xml);
-    const nextMatch = xml.match(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/i);
-    token = truncated && nextMatch ? decodeXmlEntities(nextMatch[1]).trim() : '';
-  } while (token);
-  return { totalObjects, totalBytes };
-}
-
-async function cmdPruneAndMonitor(cfg) {
+// At most 1 SINGLE B2 PUT per workflow run (skipped if unchanged)
+async function cmdPushAll(cfg) {
+  if (!fs.existsSync(SNAPSHOT_FILE)) {
+    throw new Error(`Snapshot file ${SNAPSHOT_FILE} missing; run pull-all first.`);
+  }
+  const db = JSON.parse(fs.readFileSync(SNAPSHOT_FILE, 'utf8'));
+  const origHash = fs.existsSync(SNAPSHOT_HASH_FILE) ? fs.readFileSync(SNAPSHOT_HASH_FILE, 'utf8').trim() : '';
   const cutoff = Date.now() - RETENTION_MS;
 
-  const db = await getJson(cfg, 'db.json');
-  if (db) {
-    const beforeStories = (db.storyMemory || []).length;
-    const beforeHashes = (db.sentHashes || []).length;
-    const beforeLogs = (db.logHistory || []).length;
-    db.storyMemory = (db.storyMemory || []).filter((s) => Date.parse(s?.timestamp || '') > cutoff);
-    db.sentHashes = (db.sentHashes || []).filter((h) => Date.parse(h?.sentAt || '') > cutoff);
-    db.logHistory = (db.logHistory || []).filter((l) => Date.parse(l?.timestamp || '') > cutoff);
-    if (
-      db.storyMemory.length !== beforeStories ||
-      db.sentHashes.length !== beforeHashes ||
-      db.logHistory.length !== beforeLogs
-    ) {
-      const latestDb = await getJson(cfg, 'db.json');
-      if (latestDb) {
-        latestDb.storyMemory = (latestDb.storyMemory || []).filter((s) => Date.parse(s?.timestamp || '') > cutoff);
-        latestDb.sentHashes = (latestDb.sentHashes || []).filter((h) => Date.parse(h?.sentAt || '') > cutoff);
-        latestDb.logHistory = (latestDb.logHistory || []).filter((l) => Date.parse(l?.timestamp || '') > cutoff);
-        await putJson(cfg, 'db.json', latestDb);
-      }
-      console.log(`Pruned expired entries from ${resolveKey(cfg, 'db.json')}.`);
-    } else {
-      console.log(`Read ${resolveKey(cfg, 'db.json')} OK: feeds=${(db.rssFeeds || []).length}, stories=${db.storyMemory.length}, logs=${db.logHistory.length}`);
-    }
-  } else {
-    console.log(`${resolveKey(cfg, 'db.json')} not found yet.`);
+  if (!db.githubState || typeof db.githubState !== 'object') {
+    db.githubState = {};
   }
 
-  const custom = await getJson(cfg, 'custom-news.json');
-  if (custom) {
-    const beforeHistory = (custom.history || []).length;
-    const nextHistory = (custom.history || []).filter((h) => Date.parse(h?.timestamp || '') > cutoff);
-    if (nextHistory.length !== beforeHistory) {
-      const latestCustom = await getJson(cfg, 'custom-news.json');
-      if (latestCustom) {
-        latestCustom.history = (latestCustom.history || []).filter((h) => Date.parse(h?.timestamp || '') > cutoff);
-        await putJson(cfg, 'custom-news.json', latestCustom);
-        console.log(`Pruned expired history from ${resolveKey(cfg, 'custom-news.json')} (rules untouched: ${(latestCustom.rules || []).length}).`);
-      }
-    } else {
-      console.log(`Read ${resolveKey(cfg, 'custom-news.json')} OK: rules=${(custom.rules || []).length}, history=${nextHistory.length}`);
+  let updatedStates = 0;
+  for (const { key: stateKey, file } of STATE_FILES) {
+    if (!fs.existsSync(file)) continue;
+    const raw = fs.readFileSync(file, 'utf8').trim();
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw);
+      db.githubState[stateKey] = parsed;
+      updatedStates++;
+    } catch {
+      console.warn(`Skipping invalid JSON in ${file}`);
     }
-  } else {
-    console.log(`${resolveKey(cfg, 'custom-news.json')} not found yet.`);
   }
 
-  const { totalObjects, totalBytes } = await listAllObjects(cfg);
-  const thresholdMb = (db && Number(db.storageAlertThresholdMb)) || 500;
-  console.log(`B2 bucket=${cfg.bucket} objects=${totalObjects} totalBytes=${totalBytes} thresholdMb=${thresholdMb}`);
+  // Merge Pakistan news fetched articles into db.json storyMemory/sentHashes/logHistory
+  const addedStories = mergeSeenArticlesIntoDb(db, db.githubState.seen_articles, cutoff);
 
-  const lastAlert = (db && Number(db.storageAlert500MbSentAtMs)) || 0;
+  // Prune customNews.history (never modify or delete rules!)
+  if (db.customNews && typeof db.customNews === 'object') {
+    db.customNews.history = (Array.isArray(db.customNews.history) ? db.customNews.history : [])
+      .filter((h) => Date.parse(h?.timestamp || '') > cutoff)
+      .slice(0, 400);
+  }
+
+  // Also prune seen_custom_news entries older than 72h
+  if (db.githubState.seen_custom_news && typeof db.githubState.seen_custom_news === 'object') {
+    const kept = {};
+    for (const [k, ts] of Object.entries(db.githubState.seen_custom_news)) {
+      if (Number(ts) > cutoff) kept[k] = Number(ts);
+    }
+    db.githubState.seen_custom_news = kept;
+  }
+
+  const nextSerialized = JSON.stringify(db, null, 2);
+  const nextHash = sha256Hex(nextSerialized);
+  const sizeBytes = Buffer.byteLength(nextSerialized, 'utf8');
+  const thresholdMb = Number(db.storageAlertThresholdMb) || 500;
+  const lastAlert = Number(db.storageAlert500MbSentAtMs) || 0;
+
+  if (origHash && origHash === nextHash) {
+    console.log(`No changes detected for ${dbObjectKey(cfg)} — SKIPPED B2 PUT (0 writes, size=${sizeBytes} bytes).`);
+    return;
+  }
+
   if (
-    totalBytes >= thresholdMb * 1024 * 1024 &&
+    sizeBytes >= thresholdMb * 1024 * 1024 &&
     Date.now() - lastAlert >= DAY_MS &&
-    db &&
     TOPIC_RE.test(String(db.ntfyTopic || ''))
   ) {
     const ntfyServer = String(db.ntfyServer || 'https://ntfy.sh').replace(/\/+$/, '');
-    const usedMb = (totalBytes / (1024 * 1024)).toFixed(2);
+    const usedMb = (sizeBytes / (1024 * 1024)).toFixed(2);
     const res = await fetch(`${ntfyServer}/${db.ntfyTopic}`, {
       method: 'POST',
       headers: {
-        Title: sanitizeHeader(`Backblaze B2 Storage Alert: ${usedMb} MB / ${thresholdMb} MB`),
+        Title: sanitizeHeader(`Backblaze B2 File Alert: ${usedMb} MB / ${thresholdMb} MB`),
         Priority: '5',
         Tags: 'warning,floppy_disk',
       },
-      body: `Backblaze B2 bucket "${cfg.bucket}" reached ${usedMb} MB (Alert threshold: ${thresholdMb} MB).`,
+      body: `Single B2 state file "${dbObjectKey(cfg)}" reached ${usedMb} MB (Alert threshold: ${thresholdMb} MB).`,
     });
     if (res.ok) {
-      const latestDb = await getJson(cfg, 'db.json');
-      if (latestDb) {
-        latestDb.storageAlert500MbSentAtMs = Date.now();
-        await putJson(cfg, 'db.json', latestDb);
-      }
+      db.storageAlert500MbSentAtMs = Date.now();
     }
   }
+
+  const finalBody = JSON.stringify(db, null, 2);
+  const key = dbObjectKey(cfg);
+  const putRes = await b2Fetch(cfg, 'PUT', key, finalBody);
+  if (!putRes.ok) {
+    throw new Error(`B2 PUT ${key} failed: HTTP ${putRes.status}`);
+  }
+  console.log(
+    `B2 PUT ${key} OK (1 write): +${addedStories} new stories, totalStories=${(db.storyMemory || []).length}, states=${updatedStates}, size=${Buffer.byteLength(finalBody, 'utf8')} bytes.`
+  );
 }
 
 async function main() {
-  const [cmd, arg1, arg2] = process.argv.slice(2);
+  const [cmd] = process.argv.slice(2);
+  if (cmd === 'check-custom-news-local') {
+    return cmdCheckCustomNewsLocal();
+  }
   const cfg = getConfig();
-  if (cmd === 'download-state') return cmdDownloadState(cfg, arg1, arg2);
-  if (cmd === 'upload-state') return cmdUploadState(cfg, arg1, arg2);
-  if (cmd === 'sync-news-to-db') return cmdSyncNewsToDb(cfg, arg1);
-  if (cmd === 'sync-custom-news') return cmdSyncCustomNews(cfg);
-  if (cmd === 'prune-and-monitor') return cmdPruneAndMonitor(cfg);
+  if (cmd === 'pull-all') return cmdPullAll(cfg);
+  if (cmd === 'push-all') return cmdPushAll(cfg);
   throw new Error(`Unknown command: ${cmd || '(none)'}`);
 }
 

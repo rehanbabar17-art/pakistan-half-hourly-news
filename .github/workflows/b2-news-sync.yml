@@ -1,8 +1,6 @@
 name: Backblaze B2 News Sync & 72h Retention
 
 on:
-  schedule:
-    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -19,26 +17,24 @@ env:
   NTFY_SERVER: ${{ secrets.NTFY_SERVER }}
 
 jobs:
-  sync-b2-retention:
+  sync-b2-single-file:
+    name: Manual Single-File B2 Sync (1 GET + at most 1 PUT)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Check required Backblaze B2 secrets
-        run: |
-          if [ -z "$B2_BUCKET" ] || [ -z "$B2_ENDPOINT" ] || [ -z "$B2_KEY_ID" ] || [ -z "$B2_APPLICATION_KEY" ]; then
-            echo "Missing required B2_* GitHub Actions secrets."
-            exit 1
-          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      - name: Run custom keyword checks against Backblaze B2 rules
-        run: node scripts/b2_sync.mjs sync-custom-news
+      - name: Pull single Backblaze B2 state file (1 GET)
+        run: node scripts/b2_sync.mjs pull-all
 
-      - name: Sync Backblaze B2 72h retention & 500 MB monitor
-        run: node scripts/b2_sync.mjs prune-and-monitor
+      - name: Check custom keyword news rules (0 B2 calls)
+        run: node scripts/b2_sync.mjs check-custom-news-local
+
+      - name: Push single Backblaze B2 state file (at most 1 PUT)
+        if: always()
+        run: node scripts/b2_sync.mjs push-all
