@@ -82,6 +82,7 @@ function decodeXmlEntities(str) {
   return String(str || '')
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
     .replace(/&amp;/g, '&')
+    .replace(/&nbsp;|&#160;|\u00a0/gi, ' ')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -91,7 +92,8 @@ function decodeXmlEntities(str) {
 }
 
 function stripHtml(str) {
-  return decodeXmlEntities(str).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  const first = decodeXmlEntities(str).replace(/<[^>]+>/g, ' ');
+  return decodeXmlEntities(first).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function parseRssItems(xml, fallbackSource = 'RSS') {
@@ -252,7 +254,7 @@ async function cmdCheckCustomNewsLocal() {
               Tags: 'mag,news',
               Priority: 'default',
             },
-            body: `[${m.source}]\n\n${m.title}${m.snippet ? `\n\n${m.snippet.slice(0, 300)}` : ''}`,
+            body: `[${m.source}]\n\n${m.title}${m.snippet && m.snippet.toLowerCase() !== m.title.toLowerCase() ? `\n\n${m.snippet.slice(0, 300)}` : ''}\n\nLink: ${m.link}`,
           });
           if (ntfyRes.ok) {
             seen[k] = Date.now();
